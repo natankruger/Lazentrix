@@ -1,0 +1,31 @@
+{
+  "name": "lazentrix",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Lazentrix desktop laser engraving and GRBL control software",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vue-tsc --noEmit && vite build",
+    "test": "vitest run",
+    "preview": "vite preview",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^1.5.3",
+    "fabric": "^7.4.0",
+    "imagetracerjs": "1.2.6",
+    "jszip": "^3.10.1",
+    "pinia": "^2.1.7",
+    "vue": "^3.4.21"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^1.5.11",
+    "@types/jszip": "^3.4.0",
+    "@vitejs/plugin-vue": "^6.0.8",
+    "typescript": "^5.4.2",
+    "vite": "^8.2.2",
+    "vitest": "^4.1.11",
+    "vue-tsc": "^2.0.6"
+  }
+}

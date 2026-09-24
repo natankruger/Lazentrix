@@ -1,0 +1,14 @@
+node_modules/
+dist/
+src-tauri/target/
+artifacts/
+
+*.log
+*.pdb
+*.d
+*.exe
+
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

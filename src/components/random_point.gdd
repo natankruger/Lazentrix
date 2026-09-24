@@ -1,0 +1,33 @@
+func random_point_in_sprite(sprite: Sprite2D) -> Vector2:
+	if sprite.texture == null:
+		return sprite.global_position
+	
+	var image = sprite.texture.get_image()
+	if image == null:
+		return sprite.global_position
+	
+	var img_width = image.get_width()
+	var img_height = image.get_height()
+	
+	# Tenta achar um pixel opaco aleatório
+	for attempt in range(200):
+		var x = randi() % img_width
+		var y = randi() % img_height
+		var color = image.get_pixel(x, y)
+		
+		if color.a > 0.1:
+			var pixel_pos = Vector2(x, y) + Vector2(0.5, 0.5)
+			
+			var offset = Vector2.ZERO
+			if sprite.centered:
+				offset = Vector2(img_width, img_height) / 2.0
+			
+			if sprite.flip_h:
+				pixel_pos.x = img_width - pixel_pos.x
+			if sprite.flip_v:
+				pixel_pos.y = img_height - pixel_pos.y
+			
+			var local_pos = (pixel_pos - offset) * sprite.scale
+			return sprite.to_global(local_pos)
+	
+	return sprite.global_position

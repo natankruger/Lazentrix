@@ -1,0 +1,123 @@
+# Lazentrix
+
+Aplicativo desktop para preparar trabalhos raster e vetoriais, gerar e simular G-code e controlar gravadoras a laser compatíveis com GRBL. Construído com Tauri, Rust, Vue 3, TypeScript, Pinia e Fabric.js.
+
+## Recursos
+
+### Projetos e área de trabalho
+
+- Criar, abrir e salvar projetos. Os novos projetos usam o formato `.lazentrix`; projetos `.lasercnc` existentes e arquivos JSON compatíveis continuam podendo ser abertos.
+- Migrar automaticamente projetos da versão 1 para o formato atual, versão 2.
+- Desfazer e refazer alterações durante a sessão.
+- Configurar a mesa de trabalho em milímetros, com largura, altura e origem inferior esquerda, central ou inferior direita.
+- Ver régua, grade e dimensões da mesa; aplicar zoom, enquadrar e deslocar a visualização.
+- Importar vários arquivos de uma vez ou arrastá-los para a mesa. O tamanho é ajustado à área de trabalho quando necessário.
+
+### Importação de arte
+
+- Importar imagens raster comuns, SVG e arquivos de projeto `.lac`.
+- Separar artes importadas em objetos editáveis e sugerir camadas conforme o conteúdo e as cores.
+- Preservar grupos e cores ao importar vetores SVG.
+- Reconstruir de arquivos `.lac` curvas, grupos, preenchimentos com vazios e dimensões/posições originais, com avisos quando algum recurso não puder ser mantido.
+- Converter imagens raster para PNG seguro durante a importação e limitar arquivos de entrada a 100 MB.
+
+### Edição e organização
+
+- Selecionar um ou vários objetos, duplicar, excluir, agrupar, desagrupar e atribuir objetos a camadas.
+- Mostrar/ocultar e bloquear objetos; navegar pela hierarquia de grupos.
+- Mover e redimensionar na mesa ou informar posição X/Y, largura, altura e rotação numericamente.
+- Manter proporção, escolher âncora de transformação, espelhar horizontal ou verticalmente e alinhar/distribuir objetos.
+- Ativar encaixe (snap) na grade, na mesa e em outros objetos.
+- Alternar o tema claro/escuro da mesa.
+
+### Preparação de imagens e vetores
+
+- Ajustar brilho, contraste e gamma e recortar imagens sem destruir o original.
+- Processar imagens em escala de cinza, dithering ou hachura cruzada; dithering Floyd–Steinberg, Atkinson, Stucki e Jarvis.
+- Vetorizar uma imagem para corte com limiar, inversão, remoção de manchas, suavização, simplificação e nível de detalhe configuráveis, com prévia antes de aplicar; manter e alternar a imagem original como referência.
+- Criar um corte destacado como contorno externo, círculo ou quadrado, configurando espaçamento, sensibilidade e suavização.
+- Converter vetores em percursos de linha ou preenchimento por hachura; preservar contornos internos e ordenar contornos internos antes dos externos.
+
+### Camadas, materiais e gravação
+
+- Usar camadas de imagem, linha e preenchimento; mudar ordem, cor, visibilidade e ativar/desativar a saída por camada.
+- Configurar velocidade, potência em porcentagem, potência mínima/máxima no modo dinâmico, passadas, DPI, densidade/intervalo e direção de varredura.
+- Escolher varredura horizontal, vertical ou cruzada; as passadas raster podem alternar o sentido do movimento.
+- Selecionar disparo constante (M3) ou dinâmico (M4) conforme a operação.
+- Salvar, editar, aplicar e excluir predefinições locais de material por tipo de operação; copiar/colar ajustes entre camadas.
+- Converter a potência percentual para o valor S máximo configurado ou informado pela controladora (`$30`).
+
+### G-code e pré-visualização
+
+- Gerar G-code de raster, contorno vetorial e preenchimento hachurado em várias camadas e passadas.
+- Validar se o percurso cabe na mesa e calcular linhas, movimentos, dimensões e tempo estimado.
+- Inspecionar o percurso em uma prévia 2D com zoom, enquadramento, movimentos de deslocamento opcionais e simulação pausável.
+- Ajustar a velocidade da simulação entre 1× e 20×, avançar pelo percurso e acompanhar coordenadas, potência e progresso.
+- Gerar um frame de conferência ao redor da arte com o laser desligado.
+- Gerar movimentos em milímetros e coordenadas absolutas, desligando o laser entre camadas e ao final do trabalho.
+
+### Controle da máquina
+
+- Detectar portas seriais e conectar a controladoras GRBL, configurando porta e baud rate.
+- Consultar identificação e parâmetros da controladora e sugerir dimensões e potência máxima quando diferirem da configuração local.
+- Configurar dimensões, origem, velocidade de deslocamento e valor S máximo da máquina.
+- Referenciar a mesa por homing antes do frame e da execução do trabalho; mover à origem de trabalho e usar jog em incrementos de 10 mm.
+- Transmitir G-code linha a linha, aguardando respostas da controladora e mostrando progresso.
+- Pausar, retomar, cancelar ou enviar parada de software durante a execução; desbloquear a controladora com `$X`.
+- Usar o console para acompanhar mensagens enviadas/recebidas, ver/copiar G-code, limpar o histórico e enviar comandos manuais.
+
+## Requisitos
+
+- Node.js 20 ou mais recente.
+- Rust e os [pré-requisitos do Tauri 1 para Windows](https://v1.tauri.app/v1/guides/getting-started/prerequisites/).
+- Controladora compatível com GRBL 1.1 recomendada; a controladora precisa ter homing ativado para os fluxos de frame e execução automática.
+
+## Desenvolvimento
+
+```bash
+npm install
+npm run tauri dev
+```
+
+Para gerar o instalador:
+
+```bash
+npm run tauri build
+```
+
+## Fluxo de uso
+
+1. Crie/abra um projeto ou importe uma ou mais artes para a mesa.
+2. Configure as dimensões da máquina e ajuste os objetos e as camadas.
+3. Selecione o material ou defina velocidade, potência, densidade e passadas.
+4. Use **Validar** ou **Pré-visualizar** para compilar e revisar o percurso.
+5. Conecte à controladora, confira os parâmetros detectados e execute o **Frame** para confirmar a área.
+6. Inicie o trabalho. O Lazentrix fará homing e referenciará a mesa antes da operação.
+
+Os parâmetros de máquina, camadas, predefinições de materiais e tema da mesa são guardados localmente. O arquivo de projeto guarda a máquina, as camadas e os objetos do trabalho.
+
+## Limitações
+
+- A importação `.lac` foi validada com Bambu Suite 1.2.2 e 1.3. Caminhos M/L/C/Z, grupos, preenchimentos com vazios e imagens são preservados quando suportados; apenas o primeiro canvas é importado. Recursos não suportados geram avisos. Reimporte o `.lac` original para corrigir projetos que já tenham salvado vetores deformados.
+- Não há importação de DXF, PDF, AI ou PLT, ferramenta de texto, edição de nós Bézier nem operações booleanas.
+- Inclinação em transformações raster provenientes de `.lac` é aproximada por escala e rotação.
+- A compatibilidade serial e os parâmetros de velocidade/potência devem ser confirmados na controladora e na máquina reais.
+
+## Segurança
+
+A parada de software depende do computador, da conexão USB, do firmware e da alimentação; ela **não substitui uma parada de emergência física** que corte a energia do laser. Use exaustão adequada, proteção ocular compatível, nunca deixe a máquina sem supervisão e teste potência e velocidade em retalhos do material.
+
+## Estrutura principal
+
+- `src/components/CanvasEditor.vue`: mesa, seleção, transformações, histórico e projetos.
+- `src/components/InspectorPanel.vue`: propriedades, camadas, materiais e configuração da máquina.
+- `src/utils/artworkImporter.ts` e `src/utils/lacImporter.ts`: importação de arte e reconstrução segura de arquivos `.lac`.
+- `src/utils/vectorizer.ts` e `src/utils/cutOutline.ts`: vetorização e criação de cortes destacados.
+- `src/utils/gcodeGenerator.ts`: geração, frame, validação e estatísticas do G-code.
+- `src/components/GCodePreview.vue`: simulação 2D do percurso.
+- `src/composables/useSerial.ts` e `src-tauri/src/serial.rs`: conexão serial, protocolo e transmissão GRBL.
+- `src-tauri/src/main.rs`: comandos Tauri para streaming, jog, homing e parada por software.
+
+## Licença
+
+MIT
