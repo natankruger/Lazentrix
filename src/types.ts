@@ -235,6 +235,74 @@ export interface ImportResult {
   objects: DesignObject[]
   suggestedLayers: SuggestedLayer[]
   warnings: string[]
+  plates?: ImportedPlate[]
+}
+
+export interface PlateMaterial extends WorkArea {
+  name: string
+  x: number
+  y: number
+}
+
+export interface ImportedPlate {
+  name: string
+  material: PlateMaterial
+  content: ImportResult
+}
+
+export interface Plate {
+  id: string
+  name: string
+  material: PlateMaterial
+  layers: LayerSettings[]
+  objects: DesignObject[]
+}
+
+export interface PlateSnapshot {
+  objects: DesignObject[]
+  layers: LayerSettings[]
+  material: PlateMaterial
+}
+
+export interface GcodeStats {
+  lineCount: number
+  estimatedTimeMin: number
+  moveCount: number
+  minX: number
+  minY: number
+  maxX: number
+  maxY: number
+  widthMm: number
+  heightMm: number
+}
+
+export interface PlateRuntime {
+  selectedIds: string[]
+  activeLayerId: string
+  history: PlateSnapshot[]
+  redoHistory: PlateSnapshot[]
+  viewport: [number, number, number, number, number, number] | null
+  revision: number
+  generatedGcode: string
+  gcodeStats: GcodeStats | null
+  gcodeDirty: boolean
+}
+
+export interface RunningJob {
+  id: string
+  plateId: string
+  plateName: string
+  kind: 'job' | 'frame'
+  gcode: string
+  machine: MachineSettings
+  stats: GcodeStats
+}
+
+export interface ProjectFileV3 {
+  version: 3
+  machine: MachineSettings
+  activePlateId: string
+  plates: Array<Omit<Plate, 'objects'> & { objects: ProjectFileV2['objects'] }>
 }
 
 export interface ProjectFileV2 {

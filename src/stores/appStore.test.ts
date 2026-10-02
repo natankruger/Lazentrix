@@ -143,7 +143,7 @@ describe('atribuição de camada', () => {
     expect(store.history).toHaveLength(2)
   })
 
-  it('editar um material atualiza todas as camadas vinculadas', () => {
+  it('editar um material conserva as cópias aplicadas às camadas', () => {
     const store = useAppStore()
     const first = { ...createLayer('line'), id: 'first' }
     const second = { ...createLayer('line'), id: 'second' }
@@ -153,8 +153,11 @@ describe('atribuição de camada', () => {
 
     store.saveMaterialPreset({ id: preset.id, material: 'Acrílico preto', description: 'Atualizado', operation: 'line', laserMode: 'dynamic', feedRate: 350, minPowerPct: 15, maxPowerPct: 95, passes: 4 }, first.id)
 
+    expect(first).toMatchObject({ feedRate: 500, maxPowerPct: 80, passes: 2 })
+    expect(second).toMatchObject({ feedRate: 500, maxPowerPct: 80, passes: 2 })
+    store.applyMaterialToLayer(first.id, preset.id)
     expect(first).toMatchObject({ feedRate: 350, maxPowerPct: 95, passes: 4 })
-    expect(second).toMatchObject({ feedRate: 350, maxPowerPct: 95, passes: 4 })
+    expect(second.feedRate).toBe(500)
   })
 
   it('limita o material ao mesmo tipo de impressão da camada', () => {
@@ -182,7 +185,7 @@ describe('atribuição de camada', () => {
     store.deleteMaterialPreset(preset.id)
 
     expect(first).toMatchObject({ materialPresetId: null, feedRate: 900 })
-    expect(second).toMatchObject({ materialPresetId: null, feedRate: 700, maxPowerPct: 90, passes: 2 })
+    expect(second).toMatchObject({ materialPresetId: preset.id, feedRate: 700, maxPowerPct: 90, passes: 2 })
   })
 
   it('remove vínculo inexistente sem alterar os valores copiados', () => {
@@ -284,9 +287,9 @@ describe('disparo e persistência das camadas', () => {
     store.synchronizeLinkedLayers()
     expect([first.laserMode, second.laserMode]).toEqual(['constant', 'dynamic'])
     store.saveMaterialPreset({ ...draft, id: preset.id, laserMode: 'dynamic' }, first.id)
-    expect([first.laserMode, second.laserMode]).toEqual(['dynamic', 'dynamic'])
+    expect([first.laserMode, second.laserMode]).toEqual(['constant', 'dynamic'])
     store.deleteMaterialPreset(preset.id)
-    expect(second).toMatchObject({ laserMode: 'dynamic', materialPresetId: null })
+    expect(second).toMatchObject({ laserMode: 'dynamic', materialPresetId: preset.id })
   })
 })
 
@@ -340,5 +343,100 @@ describe('aprovação do G-code', () => {
     expect(store.machine).toMatchObject({ widthMm: 130, heightMm: 130, maxS: 1000 })
     expect(store.hasGcode).toBe(false)
     expect(store.workCoordinatesReady).toBe(false)
+  })
+})
+
+describe('mesas independentes', () => {
+  beforeEach(() => { setActivePinia(createPinia()); vi.stubGlobal('window', { setTimeout: vi.fn() }) })
+  afterEach(() => vi.unstubAllGlobals())
+  function vector(layerId: string, id = 'v'): VectorDesignObject {
+    return { id, kind: 'vector', name: 'Arte', layerId, parentId: null, x: 10, y: 20, widthMm: 10, heightMm: 10, sourceWidthMm: 10, sourceHeightMm: 10, rotation: 0, flipX: false, flipY: false, visible: true, locked: false, contours: [{ closed: true, fill: null, stroke: '#000', fillRule: 'nonzero', points: [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 10, y: 10 }] }] }
+  }
+
+  it('mantém objetos, seleção, material e undo separados ao trocar abas', () => {
+    const store = useAppStore(), first = store.activePlateId
+    store.designObjects = [vector(store.layers[0].id)]; store.resetHistory(); store.setSelection(['v'])
+    store.updateObject('v', { x: 25 }); store.commitHistory()
+    const second = store.createPlate().id
+    store.updatePlateMaterial({ ...store.activePlate.material, widthMm: 100 })
+    store.undo(); expect(store.activePlate.material.widthMm).toBe(200)
+    store.switchPlate(first)
+    expect(store.selectedIds).toEqual(['v']); expect(store.getObject('v')).toMatchObject({ x: 25 })
+    store.undo(); expect(store.getObject('v')).toMatchObject({ x: 10 })
+    store.switchPlate(second); expect(store.designObjects).toHaveLength(0)
+  })
+
+  it('reordena por destino preservando a mesa ativa e os históricos', () => {
+    const store = useAppStore(), a = store.activePlateId, b = store.createPlate().id, c = store.createPlate().id
+    const runtime = store.activeRuntime
+    store.reorderPlateTo(a, 2)
+    expect(store.plates.map(p => p.id)).toEqual([b, c, a]); expect(store.activePlateId).toBe(c); expect(store.activeRuntime).toBe(runtime)
+    store.reorderPlateTo(a, 0); expect(store.plates.map(p => p.id)).toEqual([a, b, c])
+    store.reorderPlateTo(a, -1); store.reorderPlateTo(a, 9); store.reorderPlateTo('ausente', 0)
+    expect(store.plates.map(p => p.id)).toEqual([a, b, c])
+  })
+
+  it('salva configuração pelo id e rejeita rascunhos antigos, sem alterar objetos', () => {
+    const store = useAppStore(), first = store.activePlateId, material = { ...store.activePlate.material, widthMm: 210, heightMm: 297 }
+    store.designObjects = [vector(store.layers[0].id)]; store.resetHistory()
+    const revision = store.activeRuntime.revision
+    store.createPlate()
+    store.updatePlateMaterial(material, first, revision)
+    expect(store.activePlate.material.widthMm).toBe(200)
+    expect(store.plateRuntimes[first].history).toHaveLength(2)
+    expect(store.plates.find(p => p.id === first)!.objects[0]).toMatchObject({ x: 10, y: 20 })
+    expect(() => store.updatePlateMaterial({ ...material, widthMm: 100 }, first, revision)).toThrow(/mudou/)
+    store.switchPlate(first); store.undo(); expect(store.activePlate.material.widthMm).toBe(200)
+  })
+
+  it('duplica com ids novos e grupos independentes; protege a última mesa', () => {
+    const store = useAppStore(), first = store.activePlateId
+    const leaf = vector(store.layers[0].id); leaf.parentId = 'g'
+    store.designObjects = [{ id: 'g', kind: 'group', name: 'Grupo', parentId: null, childIds: ['v'], visible: true, locked: false }, leaf]
+    const copy = store.duplicatePlate(first)!
+    expect(copy.objects[0].id).not.toBe('g'); expect(copy.layers[0].id).not.toBe(store.plates[0].layers[0].id)
+    expect(copy.objects[1].parentId).toBe(copy.objects[0].id)
+    expect(store.history).toHaveLength(1)
+    store.removePlate(copy.id); expect(store.activePlateId).toBe(first)
+    expect(store.removePlate(first)).toBe(false)
+  })
+
+  it('copia hierarquias e não funde camadas da mesma cor com parâmetros diferentes', () => {
+    const store = useAppStore(), sourceId = store.activePlateId
+    store.layers[0].feedRate = 900
+    const leaf = vector(store.layers[0].id); leaf.parentId = 'g'
+    store.designObjects = [{ id: 'g', kind: 'group', name: 'Grupo', parentId: null, childIds: ['v'], visible: true, locked: false }, leaf]
+    const destination = store.createPlate().id
+    store.transferObjects(destination, false, sourceId, ['g', 'v'])
+    expect(store.layers).toHaveLength(2)
+    expect(store.designObjects).toHaveLength(2)
+    expect(store.designObjects[1]).toMatchObject({ x: 10, y: 20, parentId: store.designObjects[0].id })
+    expect(store.layers.find(l => l.id === (store.designObjects[1] as VectorDesignObject).layerId)?.feedRate).toBe(900)
+    store.undo(); expect(store.designObjects).toHaveLength(0); expect(store.plates[0].objects).toHaveLength(2)
+  })
+
+  it('move apenas a seleção, limpa grupos vazios e reinicia ambos os históricos', () => {
+    const store = useAppStore(), source = store.activePlateId
+    const leaf = vector(store.layers[0].id); leaf.parentId = 'inner'
+    store.designObjects = [{ id: 'outer', kind: 'group', name: 'Externo', parentId: null, childIds: ['inner'], visible: true, locked: false }, { id: 'inner', kind: 'group', name: 'Interno', parentId: 'outer', childIds: ['v'], visible: true, locked: false }, leaf]
+    store.commitHistory()
+    const destination = store.createPlate().id
+    store.transferObjects(destination, true, source, ['v'])
+    expect(store.plates[0].objects).toHaveLength(0)
+    expect(store.designObjects[0]).toMatchObject({ parentId: null, x: 10, y: 20 })
+    expect(store.plateRuntimes[source].history).toHaveLength(1); expect(store.history).toHaveLength(1)
+  })
+
+  it('importa múltiplas mesas atomicamente e reutiliza somente o projeto inicial vazio', () => {
+    const store = useAppStore()
+    const content = { objects: [vector('line')], suggestedLayers: [{ key: 'line', mode: 'line' as const, color: '#000000', name: 'Corte' }], warnings: [] }
+    const imported = { objects: [], suggestedLayers: [], warnings: [], plates: [{ name: 'A4', material: { name: 'Papel', x: 0, y: 0, widthMm: 210, heightMm: 297 }, content }] }
+    store.addImportResult(imported)
+    expect(store.plates).toHaveLength(1); expect(store.activePlate.name).toBe('A4')
+    const before = JSON.stringify(store.plates)
+    expect(() => store.addImportResult({ ...imported, plates: [imported.plates[0], { ...imported.plates[0], content: { ...content, suggestedLayers: [] } }] })).toThrow(/Camada/)
+    expect(JSON.stringify(store.plates)).toBe(before)
+    store.addImportResult({ ...imported, plates: [{ ...imported.plates[0], content: { ...content, objects: [vector('line', 'new')] } }] })
+    expect(store.plates).toHaveLength(2)
   })
 })

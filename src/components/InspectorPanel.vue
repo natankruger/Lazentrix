@@ -4,7 +4,7 @@
       <button v-for="item in tabs" :key="item.id" :class="{ active: tab === item.id }" @click="tab = item.id">{{ item.label }}</button>
     </div>
 
-    <div v-if="tab === 'object'" class="content">
+    <fieldset v-if="tab === 'object'" class="content" :disabled="!store.canEditActivePlate">
       <template v-if="selected.length">
         <section>
           <h3>{{ selected.length === 1 ? selected[0].name : `${selected.length} objetos` }}</h3>
@@ -50,13 +50,13 @@
         </section>
       </template>
       <div v-else class="empty">Selecione um objeto para editar.<br /><small>Shift adiciona à seleção.</small></div>
-    </div>
+    </fieldset>
 
-    <div v-else-if="tab === 'layer'" class="content layers-content">
+    <fieldset v-else-if="tab === 'layer'" class="content layers-content" :disabled="!store.canEditActivePlate">
       <section class="layer-list-section">
         <div class="section-heading"><h3>CAMADAS UTILIZADAS</h3><button @click="store.addLayer('line')">＋</button></div>
         <div class="layer-list">
-          <div v-for="(item, index) in store.layers" :key="item.id" class="layer-row" :class="{ active: item.id === store.activeLayerId }" draggable="true" @dragstart="dragLayer = index" @dragover.prevent @drop="store.reorderLayer(dragLayer, index)" @click="store.activeLayerId = item.id">
+          <div v-for="(item, index) in store.layers" :key="item.id" class="layer-row" :class="{ active: item.id === store.activeLayerId }" :draggable="store.canEditActivePlate" @dragstart="dragLayer = index" @dragover.prevent @drop="store.canEditActivePlate && store.reorderLayer(dragLayer, index)" @click="store.activeLayerId = item.id">
             <input v-model="item.color" type="color" title="Cor" @change="finishLayer" />
             <div class="layer-summary"><strong>{{ item.name }}</strong><span>{{ modeLabel(item.mode) }} · {{ LASER_MODES[item.laserMode].label }}</span><span>{{ item.feedRate }} mm/min · {{ item.maxPowerPct }}% · {{ item.passes }}× · {{ objectCount(item.id) }} obj.</span></div>
             <button :title="item.output ? 'Saída ativa' : 'Saída desativada'" @click.stop="item.output = !item.output; finishLayer()">{{ item.output ? '▶' : '—' }}</button>
@@ -102,6 +102,7 @@
             </select>
           </label>
           <div v-if="activeMaterial" class="material-description">
+            <span>Valores do cadastro; reaplique para atualizar esta camada.</span>
             <strong>{{ activeMaterial.settings.feedRate }} mm/min · {{ activeMaterial.settings.maxPowerPct }}% · {{ activeMaterial.settings.passes }}×</strong>
             <span>{{ activeMaterial.settings.laserMode ? LASER_MODES[activeMaterial.settings.laserMode].label : 'Disparo não salvo: mantém a escolha da camada.' }}</span>
             <span>{{ activeMaterial.description || 'Sem descrição.' }}</span>
@@ -109,9 +110,9 @@
           <div v-else class="hint">A camada usa ajustes personalizados.</div>
         </section>
       </template>
-    </div>
+    </fieldset>
 
-    <div v-else class="content">
+    <fieldset v-else class="content" :disabled="!!store.runningJob">
       <section>
         <h3>CONEXÃO GRBL</h3>
         <label>Porta <span class="inline"><select v-model="store.machine.port"><option v-for="port in ports" :key="port" :value="port">{{ port }}</option><option v-if="!ports.includes(store.machine.port)" :value="store.machine.port">{{ store.machine.port }}</option></select><button @click="refreshPorts">↻</button></span></label>
@@ -138,7 +139,7 @@
         <div class="jog"><button :disabled="!store.isConnected || store.isStreaming || store.isHoming" @click="$emit('jog', 0, 10)">Y+</button><button :disabled="!store.isConnected || store.isStreaming || store.isHoming" @click="$emit('jog', -10, 0)">X−</button><button :disabled="!store.isConnected || store.isStreaming || store.isHoming" @click="$emit('home')">⌂</button><button :disabled="!store.isConnected || store.isStreaming || store.isHoming" @click="$emit('jog', 10, 0)">X+</button><button :disabled="!store.isConnected || store.isStreaming || store.isHoming" @click="$emit('jog', 0, -10)">Y−</button></div>
       </section>
       <section><button class="wide" @click="store.toggleCanvasTheme()">Tema da mesa: {{ store.canvasTheme === 'light' ? 'claro' : 'escuro' }}</button></section>
-    </div>
+    </fieldset>
     <MaterialDialog v-if="materialDialogOpen && layer" :layer="layer" :preset="editingPreset" @close="materialDialogOpen = false" @saved="materialSaved" @deleted="materialDeleted" />
   </aside>
 </template>
@@ -157,6 +158,7 @@ const emit = defineEmits<{ mirror: [axis: 'x' | 'y']; align: [kind: string]; dis
 const store = useAppStore()
 const tab = ref<'object' | 'layer' | 'machine'>('object')
 const tabs = [{ id: 'object' as const, label: 'Objeto' }, { id: 'layer' as const, label: 'Camada' }, { id: 'machine' as const, label: 'Máquina' }]
+watch(() => store.activePlateId, () => { materialDialogOpen.value = false; dragLayer.value = -1 }, { flush: 'sync' })
 const dragLayer = ref(-1)
 const layerClipboard = ref<Partial<LayerSettings> | null>(null)
 const materialDialogOpen = ref(false)
@@ -219,11 +221,11 @@ function openNewMaterial() { editingPreset.value = null; materialDialogOpen.valu
 function openEditMaterial() { if (activeMaterial.value) { editingPreset.value = activeMaterial.value; materialDialogOpen.value = true } }
 function materialSaved(preset: MaterialPreset, created: boolean) {
   materialDialogOpen.value = false
-  store.addImportMessage('success', created ? `${preset.material} criado e aplicado à camada.` : `${preset.material} atualizado nas camadas vinculadas.`)
+  store.addImportMessage('success', created ? `${preset.material} criado e aplicado à camada.` : `${preset.material} atualizado no cadastro. Reaplique para usar os novos valores.`)
 }
 function materialDeleted() {
   materialDialogOpen.value = false
-  store.addImportMessage('success', 'Material excluído; as camadas mantiveram os valores como personalizados.')
+  store.addImportMessage('success', 'Material excluído do cadastro; as camadas mantiveram seus valores.')
 }
 function machineChanged() { store.projectDirty = true; store.gcodeDirty = true; store.requestCanvasRender() }
 function applyFirmware() {
@@ -239,7 +241,7 @@ function refreshPorts() { emit('refreshPorts') }
 .tabs { height: 40px; display: grid; grid-template-columns: repeat(3, 1fr); border-bottom: 1px solid var(--border); }
 .tabs button { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; }
 .tabs button.active { color: var(--accent); border-bottom-color: var(--accent); background: var(--accent-soft); }
-.content { flex: 1; overflow-y: auto; min-height: 0; }
+.content { margin: 0; border: 0; padding: 0; min-width: 0; flex: 1; overflow-y: auto; min-height: 0; }
 section, details { padding: 12px; border-bottom: 1px solid var(--border); }
 h3 { margin: 0 0 10px; font-size: 12px; color: var(--text-strong); letter-spacing: .5px; }
 label { min-height: 34px; display: grid; grid-template-columns: minmax(88px, 1fr) minmax(90px, 1.2fr); align-items: center; gap: 8px; font-size: 12px; }

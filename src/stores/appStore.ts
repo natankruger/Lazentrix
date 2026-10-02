@@ -1,6 +1,7 @@
-import { computed, ref, watch } from 'vue'
+import { computed, readonly, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import type {
+  Plate, PlateMaterial, PlateSnapshot, PlateRuntime, RunningJob, GcodeStats,
   ConsoleMessage,
   ConsoleMessageType,
   ControllerProfile,
@@ -151,20 +152,40 @@ export function getRotatedBounds(object: LeafDesignObject) {
   return getObjectBounds(object)
 }
 
-type HistorySnapshot = { objects: DesignObject[]; layers: LayerSettings[] }
+type HistorySnapshot = PlateSnapshot
+
+export function defaultMaterial(machine: Pick<MachineSettings, 'widthMm' | 'heightMm'>): PlateMaterial {
+  return { name: 'Material', x: 0, y: 0, widthMm: machine.widthMm, heightMm: machine.heightMm }
+}
 
 export const useAppStore = defineStore('app', () => {
   const preferences = loadPreferences()
-  const machine = ref<MachineSettings>({ ...DEFAULT_MACHINE_SETTINGS, ...preferences.machine })
-  const layers = ref<LayerSettings[]>(
-    Array.isArray(preferences.layers) && preferences.layers.length
-      ? preferences.layers.slice(0, 32).map((layer, index) => migrateLayer(layer, index, machine.value.laserMode))
-      : [createLayer('image', PALETTE[0], 0, machine.value.laserMode)]
-  )
+  const machineState = ref<MachineSettings>({ ...DEFAULT_MACHINE_SETTINGS, ...preferences.machine })
+  const runningJob = ref<RunningJob | null>(null)
+  const machine = computed({
+    get: () => (runningJob.value ? readonly(machineState.value) : machineState.value) as MachineSettings,
+    set: (value: MachineSettings) => { if (!runningJob.value) machineState.value = value },
+  })
+  const plates = ref<Plate[]>([])
+  const plateRuntimes = ref<Record<string, PlateRuntime>>({})
+  const activePlateId = ref('')
+  const activePlate = computed(() => {
+    const plate = plates.value.find(p => p.id === activePlateId.value)!
+    return (runningJob.value?.plateId === plate?.id ? readonly(plate) : plate) as Plate
+  })
+  const activeRuntime = computed(() => plateRuntimes.value[activePlateId.value])
+  const canEditActivePlate = computed(() => runningJob.value?.plateId !== activePlateId.value)
+  function assertEditable(id = activePlateId.value) {
+    if (runningJob.value?.plateId === id) throw new Error('A mesa em execução está bloqueada.')
+  }
+  function assertProjectReplaceable() {
+    if (runningJob.value || isStreaming.value || isHoming.value) throw new Error('Aguarde o término do trabalho antes de substituir o projeto.')
+  }
+  const layers = computed({ get: () => activePlate.value.layers, set: (value: LayerSettings[]) => { assertEditable(); activePlate.value.layers = value } })
+  const designObjects = computed({ get: () => activePlate.value.objects, set: (value: DesignObject[]) => { assertEditable(); activePlate.value.objects = value } })
+  const selectedIds = computed({ get: () => activeRuntime.value.selectedIds, set: (value: string[]) => { activeRuntime.value.selectedIds = value } })
+  const activeLayerId = computed({ get: () => activeRuntime.value.activeLayerId, set: (value: string) => { activeRuntime.value.activeLayerId = value } })
   const materialPresets = ref<MaterialPreset[]>(Array.isArray(preferences.presets) ? preferences.presets : [])
-  const designObjects = ref<DesignObject[]>([])
-  const selectedIds = ref<string[]>([])
-  const activeLayerId = ref(layers.value[0]?.id ?? '')
   const canvasTheme = ref<'light' | 'dark'>(preferences.canvasTheme ?? 'light')
   const canvasRevision = ref(0)
   const selectionRevision = ref(0)
@@ -181,9 +202,9 @@ export const useAppStore = defineStore('app', () => {
   const isHoming = ref(false)
   const isStreaming = ref(false)
   const streamProgress = ref<StreamProgress | null>(null)
-  const generatedGcode = ref('')
-  const gcodeStats = ref<{ lineCount: number; estimatedTimeMin: number; moveCount: number; minX: number; minY: number; maxX: number; maxY: number; widthMm: number; heightMm: number } | null>(null)
-  const gcodeDirty = ref(true)
+  const generatedGcode = computed({ get: () => activeRuntime.value.generatedGcode, set: (value: string) => { activeRuntime.value.generatedGcode = value } })
+  const gcodeStats = computed({ get: () => activeRuntime.value.gcodeStats, set: (value: GcodeStats | null) => { activeRuntime.value.gcodeStats = value } })
+  const gcodeDirty = computed({ get: () => activeRuntime.value.gcodeDirty, set: (value: boolean) => { activeRuntime.value.gcodeDirty = value } })
   const consoleMessages = ref<ConsoleMessage[]>([])
   const showGcodePreview = ref(false)
   const showGcodeModal = ref(false)
@@ -264,6 +285,7 @@ export const useAppStore = defineStore('app', () => {
   function requestCanvasRender() { canvasRevision.value++ }
 
   function applyControllerProfile(profile: ControllerProfile) {
+    if (runningJob.value) throw new Error('A máquina está em execução.')
     Object.assign(machine.value, { widthMm: profile.widthMm, heightMm: profile.heightMm, maxS: profile.maxS })
     workCoordinatesReady.value = false
     projectDirty.value = true
@@ -271,11 +293,11 @@ export const useAppStore = defineStore('app', () => {
     requestCanvasRender()
   }
 
-  const history = ref<HistorySnapshot[]>([])
-  const redoHistory = ref<HistorySnapshot[]>([])
+  const history = computed({ get: () => activeRuntime.value.history, set: (value: HistorySnapshot[]) => { activeRuntime.value.history = value } })
+  const redoHistory = computed({ get: () => activeRuntime.value.redoHistory, set: (value: HistorySnapshot[]) => { activeRuntime.value.redoHistory = value } })
 
   function snapshot(): HistorySnapshot {
-    return { objects: serializableObjects(designObjects.value), layers: cloneData(layers.value) }
+    return plateSnapshot(activePlate.value)
   }
 
   function snapshotKey(value: HistorySnapshot): string {
@@ -288,8 +310,9 @@ export const useAppStore = defineStore('app', () => {
   }
 
   function commitHistory(markProjectDirty = true) {
+    assertEditable()
     const next = snapshot()
-    if (snapshotKey(history.value[history.value.length - 1] ?? { objects: [], layers: [] }) !== snapshotKey(next)) {
+    if (snapshotKey(history.value[history.value.length - 1] ?? { objects: [], layers: [], material: activePlate.value.material }) !== snapshotKey(next)) {
       history.value.push(next)
       if (history.value.length > 50) history.value.shift()
       redoHistory.value = []
@@ -316,9 +339,7 @@ export const useAppStore = defineStore('app', () => {
         changed++
         continue
       }
-      const before = `${layer.feedRate}:${layer.minPowerPct}:${layer.maxPowerPct}:${layer.passes}:${layer.laserMode}`
-      applyMaterialValues(layer, preset)
-      if (before !== `${layer.feedRate}:${layer.minPowerPct}:${layer.maxPowerPct}:${layer.passes}:${layer.laserMode}`) changed++
+
     }
     return changed
   }
@@ -328,6 +349,7 @@ export const useAppStore = defineStore('app', () => {
   }
 
   function applyMaterialToLayer(layerId: string, presetId: string | null): boolean {
+    assertEditable()
     const layer = layers.value.find(item => item.id === layerId)
     if (!layer) return false
     if (!presetId) {
@@ -344,6 +366,7 @@ export const useAppStore = defineStore('app', () => {
   }
 
   function unlinkLayerMaterial(layerId: string): boolean {
+    assertEditable()
     const layer = layers.value.find(item => item.id === layerId)
     if (!layer?.materialPresetId) return false
     layer.materialPresetId = null
@@ -351,6 +374,7 @@ export const useAppStore = defineStore('app', () => {
   }
 
   function saveMaterialPreset(draft: MaterialPresetDraft, layerId: string): MaterialPreset {
+    assertEditable()
     const errors = validateMaterialPresetDraft(draft)
     if (errors.length) throw new Error(errors[0])
     const sourceLayer = layers.value.find(item => item.id === layerId && item.mode === draft.operation)
@@ -365,13 +389,6 @@ export const useAppStore = defineStore('app', () => {
       existing.settings.passes = draft.passes
       existing.settings.laserMode = draft.laserMode
       existing.updatedAt = new Date().toISOString()
-      const linked = layers.value.filter(layer => layer.materialPresetId === existing.id && layer.mode === existing.operation)
-      linked.forEach(layer => applyMaterialValues(layer, existing))
-      if (linked.length) {
-        projectDirty.value = true
-        gcodeDirty.value = true
-        replaceHistoryHead()
-      }
       return existing
     }
     const preset: MaterialPreset = {
@@ -395,13 +412,6 @@ export const useAppStore = defineStore('app', () => {
     const index = materialPresets.value.findIndex(item => item.id === id)
     if (index < 0) return false
     materialPresets.value.splice(index, 1)
-    const linked = layers.value.filter(layer => layer.materialPresetId === id)
-    linked.forEach(layer => { layer.materialPresetId = null })
-    if (linked.length) {
-      projectDirty.value = true
-      gcodeDirty.value = true
-      replaceHistoryHead()
-    }
     return true
   }
 
@@ -409,7 +419,7 @@ export const useAppStore = defineStore('app', () => {
     const retainedSelection = selectedIds.value.filter(id => value.objects.some(object => object.id === id))
     designObjects.value = serializableObjects(value.objects)
     layers.value = cloneData(value.layers)
-    synchronizeLinkedLayers()
+    activePlate.value.material = cloneData(value.material)
     if (!layers.value.some(layer => layer.id === activeLayerId.value)) activeLayerId.value = layers.value[0]?.id ?? ''
     selectedIds.value = retainedSelection
     selectionRevision.value++
@@ -419,12 +429,14 @@ export const useAppStore = defineStore('app', () => {
   }
 
   function undo() {
+    assertEditable()
     if (history.value.length <= 1) return
     redoHistory.value.push(history.value.pop()!)
     restoreSnapshot(history.value[history.value.length - 1])
   }
 
   function redo() {
+    assertEditable()
     const next = redoHistory.value.pop()
     if (!next) return
     history.value.push(next)
@@ -432,6 +444,7 @@ export const useAppStore = defineStore('app', () => {
   }
 
   function ensureLayer(mode: LayerMode, color?: string, name?: string): LayerSettings {
+    assertEditable()
     const normalized = color?.toLowerCase()
     let layer = layers.value.find(item => item.mode === mode && normalized && item.color.toLowerCase() === normalized)
     if (!layer) {
@@ -450,6 +463,7 @@ export const useAppStore = defineStore('app', () => {
   }
 
   function addLayer(mode: LayerMode = 'image') {
+    assertEditable()
     const layer = createLayer(mode, PALETTE[layers.value.length % PALETTE.length], layers.value.length, machine.value.laserMode)
     layers.value.push(layer)
     activeLayerId.value = layer.id
@@ -458,6 +472,7 @@ export const useAppStore = defineStore('app', () => {
   }
 
   function duplicateLayer(id: string) {
+    assertEditable()
     const source = layers.value.find(layer => layer.id === id)
     if (!source) return
     const copy = { ...cloneData(source), id: makeId('layer'), name: `${source.name} cópia`, color: PALETTE[layers.value.length % PALETTE.length] }
@@ -467,6 +482,7 @@ export const useAppStore = defineStore('app', () => {
   }
 
   function removeLayer(id: string) {
+    assertEditable()
     if (layers.value.length <= 1 || designObjects.value.some(object => object.kind !== 'group' && object.layerId === id)) return false
     layers.value = layers.value.filter(layer => layer.id !== id)
     activeLayerId.value = layers.value[0]?.id ?? ''
@@ -475,29 +491,70 @@ export const useAppStore = defineStore('app', () => {
   }
 
   function reorderLayer(from: number, to: number) {
+    assertEditable()
     if (from === to || from < 0 || to < 0 || from >= layers.value.length || to >= layers.value.length) return
     const [layer] = layers.value.splice(from, 1)
     layers.value.splice(to, 0, layer)
     commitHistory()
   }
 
-  function addImportResult(result: ImportResult) {
+  function importIntoPlate(plate: Plate, result: ImportResult) {
     const layerMap = new Map<string, string>()
-    result.suggestedLayers.forEach(suggestion => {
-      layerMap.set(suggestion.key, ensureLayer(suggestion.mode, suggestion.color, suggestion.name).id)
-    })
-    for (const object of result.objects) {
-      if (object.kind !== 'group') object.layerId = layerMap.get(object.layerId) ?? ensureLayer(object.kind === 'raster' ? 'image' : 'line', object.sourceColor).id
-      designObjects.value.push(object)
+    for (const hint of result.suggestedLayers) {
+      let layer = plate.layers.find(l => l.mode === hint.mode && l.color.toLowerCase() === hint.color.toLowerCase())
+      if (!layer) {
+        layer = createLayer(hint.mode, hint.color, plate.layers.length, machine.value.laserMode)
+        layer.name = hint.name
+        plate.layers.push(layer)
+      }
+      layerMap.set(hint.key, layer.id)
     }
-    const roots = result.objects.filter(object => !object.parentId).map(object => object.id)
-    setSelection(roots.length === 1 ? roots : result.objects.filter(object => object.kind !== 'group').map(object => object.id))
-    result.warnings.forEach(text => addImportMessage('warning', text))
-    commitHistory()
+    const objects = cloneData(serializableObjects(result.objects))
+    for (const object of objects) {
+      if (object.kind !== 'group') {
+        const layerId = layerMap.get(object.layerId)
+        if (!layerId) throw new Error('Camada da arte importada não encontrada.')
+        object.layerId = layerId
+      }
+    }
+    plate.objects.push(...objects)
+    return objects.filter(o => !o.parentId).map(o => o.id)
+  }
+
+  function addImportResult(result: ImportResult, targetId = activePlateId.value) {
+    assertEditable(targetId)
+    const target = plates.value.find(p => p.id === targetId)
+    if (!target) throw new Error('A mesa de destino não existe mais.')
+    // Stage the complete batch before inserting any objects or plates.
+    const targetCopy = cloneData(target)
+    const hasContent = result.objects.length > 0 || result.suggestedLayers.length > 0
+    const selected = hasContent ? importIntoPlate(targetCopy, result) : []
+    const additions = (result.plates ?? []).map(item => {
+      const plate = makePlate(item.name)
+      plate.material = cloneData(item.material)
+      plate.layers = []
+      importIntoPlate(plate, item.content)
+      if (!plate.layers.length) plate.layers.push(createLayer())
+      return plate
+    })
+    const reuse = additions.length && !result.objects.length && plates.value.length === 1 && !target.objects.length && !projectDirty.value && !runningJob.value
+    if (hasContent) {
+      Object.assign(target, targetCopy)
+      const runtime = plateRuntimes.value[targetId]
+      runtime.selectedIds = selected
+      pushPlateHistory(target)
+    }
+    if (reuse) replacePlates(additions)
+    else for (const plate of additions) { registerPlate(plate); plates.value.push(plate) }
+    if (additions.length && activePlateId.value === targetId) switchPlate(additions[0].id)
+    for (const warning of [...result.warnings, ...(result.plates ?? []).flatMap(p => p.content.warnings.map(warning => `${p.name}: ${warning}`))]) addImportMessage('warning', warning)
+    projectDirty.value = true
     requestCanvasRender()
+    selectionRevision.value++
   }
 
   function assignSelectionToLayer(layerId: string): { changedIds: string[]; ignoredIds: string[] } {
+    assertEditable()
     const layer = layers.value.find(item => item.id === layerId)
     if (!layer) return { changedIds: [], ignoredIds: [...selectedLeafIds.value] }
     const changedIds: string[] = []
@@ -518,6 +575,7 @@ export const useAppStore = defineStore('app', () => {
   }
 
   function applyVectorization(sourceId: string, result: VectorizationResult, targetLayerId?: string): VectorDesignObject {
+    assertEditable()
     const source = getObject(sourceId)
     if (!source || source.kind !== 'raster') throw new Error('A imagem original não está mais disponível.')
     let layer = layers.value.find(item => item.id === targetLayerId && item.mode === 'line')
@@ -544,6 +602,7 @@ export const useAppStore = defineStore('app', () => {
   }
 
   function applyCutOutline(sourceId: string, result: CutOutlineResult): VectorDesignObject {
+    assertEditable()
     const source = getObject(sourceId)
     if (!source || source.kind !== 'raster') throw new Error('A imagem original não está mais disponível.')
     let layer = layers.value.find(item => item.mode === 'line' && item.name === 'Corte destacado')
@@ -568,12 +627,14 @@ export const useAppStore = defineStore('app', () => {
   }
 
   function updateObject(id: string, patch: Partial<LeafDesignObject>) {
+    assertEditable()
     const object = getObject(id)
     if (!object || object.kind === 'group') return
     Object.assign(object, patch)
   }
 
   function removeObjects(ids: string[]) {
+    assertEditable()
     const expanded = new Set(ids.flatMap(descendantLeafIds))
     const groups = new Set(ids.filter(id => getObject(id)?.kind === 'group'))
     const sourceIdsToRestore = designObjects.value
@@ -602,6 +663,7 @@ export const useAppStore = defineStore('app', () => {
   }
 
   function groupSelection() {
+    assertEditable()
     const leafIds = selectedLeafIds.value
     if (leafIds.length < 2) return
     const selectedGroups = selectedIds.value.filter(id => getObject(id)?.kind === 'group')
@@ -617,6 +679,7 @@ export const useAppStore = defineStore('app', () => {
   }
 
   function ungroupSelection() {
+    assertEditable()
     const groupIds = new Set(selectedIds.value.flatMap(id => {
       const object = getObject(id)
       if (object?.kind === 'group') return [id]
@@ -651,17 +714,203 @@ export const useAppStore = defineStore('app', () => {
   }
 
   function clearProject() {
-    designObjects.value = []
-    selectedIds.value = []
+    assertProjectReplaceable()
+    replacePlates([makePlate('Mesa 1')])
     projectName.value = 'Sem título'
-    generatedGcode.value = ''
-    gcodeDirty.value = true
     projectDirty.value = false
-    requestCanvasRender()
-    resetHistory()
   }
 
   function toggleCanvasTheme() { canvasTheme.value = canvasTheme.value === 'light' ? 'dark' : 'light' }
+
+  function plateSnapshot(plate: Plate): PlateSnapshot {
+    return { objects: cloneData(serializableObjects(plate.objects)), layers: cloneData(plate.layers), material: cloneData(plate.material) }
+  }
+
+  function makePlate(name: string): Plate {
+    return { id: makeId('plate'), name, material: defaultMaterial(machine.value), objects: [], layers: [createLayer('image', PALETTE[0], 0, machine.value.laserMode)] }
+  }
+
+  const stopPlateWatches = new Map<string, () => void>()
+  function registerPlate(plate: Plate) {
+    plateRuntimes.value[plate.id] = { selectedIds: [], activeLayerId: plate.layers[0]?.id ?? '', history: [plateSnapshot(plate)], redoHistory: [], viewport: null, revision: 0, generatedGcode: '', gcodeStats: null, gcodeDirty: true }
+    stopPlateWatches.set(plate.id, watch(() => {
+      const current = plates.value.find(p => p.id === plate.id)
+      return current ? JSON.stringify(plateSnapshot(current)) : ''
+    }, (value, previous) => {
+      if (!previous || !value) return
+      const runtime = plateRuntimes.value[plate.id]
+      if (!runtime) return
+      runtime.revision++
+      runtime.gcodeDirty = true
+      projectDirty.value = true
+    }, { flush: 'sync' }))
+  }
+
+  function replacePlates(next: Plate[], selectedId = next[0]?.id) {
+    assertProjectReplaceable()
+    if (!next.length) throw new Error('O projeto precisa conter uma mesa.')
+    stopPlateWatches.forEach(stop => stop())
+    stopPlateWatches.clear()
+    plateRuntimes.value = {}
+    plates.value = next
+    next.forEach(registerPlate)
+    activePlateId.value = next.some(p => p.id === selectedId) ? selectedId! : next[0].id
+    requestCanvasRender()
+    selectionRevision.value++
+  }
+
+  function switchPlate(id: string) {
+    if (!plates.value.some(p => p.id === id) || id === activePlateId.value) return
+    activePlateId.value = id
+    selectionRevision.value++
+    requestCanvasRender()
+  }
+
+  function createPlate() {
+    const plate = makePlate(`Mesa ${plates.value.length + 1}`)
+    plates.value.push(plate)
+    registerPlate(plate)
+    switchPlate(plate.id)
+    projectDirty.value = true
+    return plate
+  }
+
+  function renamePlate(id: string, name: string) {
+    assertEditable(id)
+    const plate = plates.value.find(p => p.id === id)
+    if (plate && name.trim()) { plate.name = name.trim().slice(0, 80); projectDirty.value = true }
+  }
+
+  function remapObjects(objects: DesignObject[], layerMap: Map<string, string>) {
+    const ids = new Map(objects.map(o => [o.id, makeId(o.kind)]))
+    return cloneData(serializableObjects(objects)).map(object => {
+      object.id = ids.get(object.id)!
+      object.parentId = object.parentId ? ids.get(object.parentId) ?? null : null
+      if (object.kind === 'group') object.childIds = object.childIds.flatMap(id => ids.has(id) ? [ids.get(id)!] : [])
+      else object.layerId = layerMap.get(object.layerId)!
+      if (object.kind === 'vector' && object.sourceRasterId) object.sourceRasterId = ids.get(object.sourceRasterId)
+      return object
+    })
+  }
+
+  function duplicatePlate(id: string) {
+    const source = plates.value.find(p => p.id === id)
+    if (!source) return
+    const plate = cloneData(source)
+    plate.id = makeId('plate'); plate.name = `${source.name} cópia`
+    const layerMap = new Map(plate.layers.map(l => [l.id, makeId('layer')]))
+    plate.layers.forEach(l => { l.id = layerMap.get(l.id)! })
+    plate.objects = remapObjects(plate.objects, layerMap)
+    plates.value.splice(plates.value.indexOf(source) + 1, 0, plate)
+    registerPlate(plate); switchPlate(plate.id); projectDirty.value = true
+    return plate
+  }
+
+  function removePlate(id: string) {
+    assertEditable(id)
+    const index = plates.value.findIndex(p => p.id === id)
+    if (plates.value.length <= 1 || index < 0) return false
+    stopPlateWatches.get(id)?.(); stopPlateWatches.delete(id)
+    if (activePlateId.value === id) switchPlate(plates.value[index === 0 ? 1 : index - 1].id)
+    plates.value = plates.value.filter(p => p.id !== id); delete plateRuntimes.value[id]
+    projectDirty.value = true
+    return true
+  }
+
+  function reorderPlate(id: string, direction: number) {
+    reorderPlateTo(id, plates.value.findIndex(p => p.id === id) + direction)
+  }
+
+  function reorderPlateTo(id: string, destination: number) {
+    const index = plates.value.findIndex(p => p.id === id)
+    if (index < 0 || !Number.isInteger(destination) || destination < 0 || destination >= plates.value.length || index === destination) return
+    const next = [...plates.value]
+    const [plate] = next.splice(index, 1)
+    next.splice(destination, 0, plate)
+    plates.value = next
+    projectDirty.value = true
+  }
+
+  function updatePlateMaterial(material: PlateMaterial, id = activePlateId.value, expectedRevision?: number) {
+    assertEditable(id)
+    const plate = plates.value.find(p => p.id === id), runtime = plateRuntimes.value[id]
+    if (!plate || !runtime) throw new Error('A mesa não existe mais.')
+    if (expectedRevision != null && runtime.revision !== expectedRevision) throw new Error('A mesa mudou. Reabra as configurações antes de salvar.')
+    if (typeof material.name !== 'string' || ![material.x, material.y, material.widthMm, material.heightMm].every(Number.isFinite) || material.widthMm <= 0 || material.heightMm <= 0) throw new Error('Informe dimensões positivas e coordenadas válidas.')
+    if (JSON.stringify(plate.material) === JSON.stringify(material)) return
+    plate.material = cloneData(material)
+    pushPlateHistory(plate)
+    projectDirty.value = true
+    requestCanvasRender()
+  }
+
+  function pushPlateHistory(plate: Plate, reset = false) {
+    const runtime = plateRuntimes.value[plate.id]
+    runtime.history = reset ? [plateSnapshot(plate)] : [...runtime.history, plateSnapshot(plate)].slice(-50)
+    runtime.redoHistory = []
+    runtime.gcodeDirty = true
+  }
+
+  function transferObjects(destinationId: string, move: boolean, sourceId = activePlateId.value, selected = selectedIds.value) {
+    assertEditable(sourceId); assertEditable(destinationId)
+    const source = plates.value.find(p => p.id === sourceId), destination = plates.value.find(p => p.id === destinationId)
+    if (!source || !destination || source === destination) throw new Error('Escolha outra mesa de destino.')
+    const included = new Set<string>()
+    const include = (id: string) => {
+      if (included.has(id)) return
+      const object = source.objects.find(o => o.id === id)
+      if (!object) return
+      included.add(id)
+      if (object.kind === 'group') object.childIds.forEach(include)
+    }
+    selected.forEach(include)
+    if (!included.size) return
+    const objects = source.objects.filter(o => included.has(o.id))
+    const destinationCopy = cloneData(destination)
+    const layerMap = new Map<string, string>()
+    const equivalent = (layer: LayerSettings) => { const { id, ...settings } = layer; return JSON.stringify(settings) }
+    for (const object of objects) {
+      if (object.kind === 'group' || layerMap.has(object.layerId)) continue
+      const layer = source.layers.find(l => l.id === object.layerId)
+      if (!layer) throw new Error('Camada de origem não encontrada.')
+      let target = destinationCopy.layers.find(l => equivalent(l) === equivalent(layer))
+      if (!target) { target = { ...cloneData(layer), id: makeId('layer') }; destinationCopy.layers.push(target) }
+      layerMap.set(layer.id, target.id)
+    }
+    const copies = remapObjects(objects, layerMap)
+    destinationCopy.objects.push(...copies)
+    Object.assign(destination, destinationCopy)
+    if (move) {
+      source.objects = source.objects.filter(o => !included.has(o.id))
+      let removed = true
+      while (removed) {
+        const remaining = new Set(source.objects.map(o => o.id))
+        for (const object of source.objects) {
+          if (object.kind === 'group') object.childIds = object.childIds.filter(id => remaining.has(id))
+          if (object.kind === 'vector' && object.sourceRasterId && !remaining.has(object.sourceRasterId)) delete object.sourceRasterId
+        }
+        const count = source.objects.length
+        source.objects = source.objects.filter(o => o.kind !== 'group' || o.childIds.length)
+        removed = source.objects.length !== count
+      }
+      for (const object of source.objects) {
+        if (object.kind === 'raster' && object.referenceOnly && !source.objects.some(o => o.kind === 'vector' && o.sourceRasterId === object.id)) { object.referenceOnly = false; object.visible = true }
+      }
+      plateRuntimes.value[sourceId].selectedIds = []
+      pushPlateHistory(source, true)
+    }
+    pushPlateHistory(destination, move)
+    plateRuntimes.value[destinationId].selectedIds = copies.filter(o => !o.parentId).map(o => o.id)
+    projectDirty.value = true; selectionRevision.value++; requestCanvasRender()
+  }
+
+  const initial = makePlate('Mesa 1')
+  if (Array.isArray(preferences.layers) && preferences.layers.length) initial.layers = preferences.layers.slice(0, 32).map((l, i) => migrateLayer(l, i, machine.value.laserMode))
+  replacePlates([initial])
+  watch(machineState, () => {
+    for (const runtime of Object.values(plateRuntimes.value)) { runtime.gcodeDirty = true; runtime.revision++ }
+    projectDirty.value = true
+  }, { deep: true, flush: 'sync' })
 
   let persistTimer: ReturnType<typeof setTimeout> | null = null
   watch([machine, layers, materialPresets, canvasTheme], () => {
@@ -675,6 +924,8 @@ export const useAppStore = defineStore('app', () => {
   resetHistory()
 
   return {
+    plates, activePlateId, activePlate, activeRuntime, plateRuntimes, runningJob, canEditActivePlate,
+    assertEditable, assertProjectReplaceable, replacePlates, switchPlate, createPlate, renamePlate, duplicatePlate, removePlate, reorderPlate, reorderPlateTo, updatePlateMaterial, transferObjects,
     machine, layers, materialPresets, designObjects, canvasObjects, selectedIds, selectedLeafIds, selectedObjects,
     selectedObject, selectedObjectId, activeLayerId, activeLayer, activeLayerColor, canvasTheme, canvasRevision,
     selectionRevision, snapEnabled, transformAnchor, aspectLocked, projectName, projectDirty, importMessages,

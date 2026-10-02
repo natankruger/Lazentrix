@@ -3,22 +3,22 @@
     <header class="topbar">
       <div class="brand"><span>◈</span><strong>Lazentrix</strong></div>
       <nav class="file-actions" aria-label="Projeto e edição">
-        <button title="Novo projeto (Ctrl+N)" @click="canvasRef?.newProject()">Novo</button>
-        <button title="Abrir projeto Lazentrix" @click="canvasRef?.triggerOpenProject()">Abrir projeto</button>
-        <button class="import" title="Adicionar PNG, JPG, SVG ou LAC à mesa atual" @click="canvasRef?.triggerImport()">＋ Importar arte</button>
-        <button title="Salvar projeto" :disabled="!store.hasImage" @click="canvasRef?.saveProject()">Salvar</button>
+        <button title="Novo projeto (Ctrl+N)" :disabled="!!store.runningJob" @click="canvasRef?.newProject()">Novo</button>
+        <button title="Abrir projeto Lazentrix" :disabled="!!store.runningJob" @click="canvasRef?.triggerOpenProject()">Abrir projeto</button>
+        <button class="import" :disabled="!store.canEditActivePlate" title="Adicionar PNG, JPG, SVG ou LAC à mesa atual" @click="canvasRef?.triggerImport()">＋ Importar arte</button>
+        <button title="Salvar projeto" @click="canvasRef?.saveProject()">Salvar</button>
         <span class="separator" />
-        <button title="Desfazer (Ctrl+Z)" :disabled="store.history.length <= 1" @click="canvasRef?.undo()">↶ <span>Desfazer</span></button>
-        <button title="Refazer (Ctrl+Y)" :disabled="!store.redoHistory.length" @click="canvasRef?.redo()">↷ <span>Refazer</span></button>
+        <button title="Desfazer (Ctrl+Z)" :disabled="!store.canEditActivePlate || store.history.length <= 1" @click="canvasRef?.undo()">↶ <span>Desfazer</span></button>
+        <button title="Refazer (Ctrl+Y)" :disabled="!store.canEditActivePlate || !store.redoHistory.length" @click="canvasRef?.redo()">↷ <span>Refazer</span></button>
         <button title="Enquadrar mesa na janela" @click="canvasRef?.fitToView()">⊡ <span>Enquadrar</span></button>
       </nav>
       <nav class="job-actions" aria-label="Execução">
-        <button :disabled="!store.hasImage || store.isStreaming || store.isHoming" @click="validateJob">Validar</button>
-        <button :disabled="!store.hasImage || store.isStreaming || store.isHoming" @click="previewJob">Pré-visualizar</button>
-        <button :disabled="!store.hasGcode || !store.isConnected || store.isStreaming || store.isHoming || !!executionBlockReason" :title="executionBlockReason ?? 'Executar contorno após homing automático'" @click="frameJob">Frame</button>
-        <button class="start" :disabled="!store.hasGcode || !store.isConnected || store.isStreaming || store.isHoming || !!executionBlockReason" :title="executionBlockReason ?? 'Iniciar após homing automático'" @click="startJob">▶ Iniciar</button>
+        <button :disabled="!store.hasImage" @click="validateJob">Validar</button>
+        <button :disabled="!store.hasImage" @click="previewJob">Pré-visualizar</button>
+        <button :disabled="!store.hasGcode || !store.isConnected || !!store.runningJob || store.isStreaming || store.isHoming || !!executionBlockReason" :title="executionBlockReason ?? 'Executar contorno após homing automático'" @click="frameJob">Frame</button>
+        <button class="start" :disabled="!store.hasGcode || !store.isConnected || !!store.runningJob || store.isStreaming || store.isHoming || !!executionBlockReason" :title="executionBlockReason ?? 'Iniciar após homing automático'" @click="startJob">▶ Iniciar</button>
       </nav>
-      <div class="connection" :class="{ online: store.isConnected }"><i />{{ store.isConnected ? store.machine.port : 'Desconectado' }}<span v-if="store.isHoming"> · Homing...</span><span v-else-if="store.isStreaming"> · {{ store.streamProgress?.percent ?? 0 }}%</span></div>
+      <div class="connection" :class="{ online: store.isConnected }"><i />{{ store.isConnected ? store.machine.port : 'Desconectado' }}<span v-if="store.runningJob"> · Executando: {{ store.runningJob.plateName }}</span><span v-if="store.isHoming"> · Homing...</span><span v-else-if="store.isStreaming"> · {{ store.streamProgress?.percent ?? 0 }}%</span></div>
     </header>
 
     <main class="workspace">
@@ -71,16 +71,17 @@ import GCodePreview from '@/components/GCodePreview.vue'
 import DialogModal from '@/components/DialogModal.vue'
 import CutOutlineDialog from '@/components/CutOutlineDialog.vue'
 import VectorizeDialog from '@/components/VectorizeDialog.vue'
-import { cloneData, useAppStore } from '@/stores/appStore'
+import { useAppStore } from '@/stores/appStore'
 import { useDialog } from '@/composables/useDialog'
 import { useSerial } from '@/composables/useSerial'
-import { analyzeGcode, generateFrameGcode, generateMultiLayerGcode } from '@/utils/gcodeGenerator'
+import { compilePlateForStore } from '@/utils/jobCompiler'
+import { useJobExecution } from '@/composables/useJobExecution'
 import { controllerExecutionBlockReason } from '@/utils/controllerProfile'
-import { processRasterObject } from '@/utils/rasterProcessor'
-import type { GcodeLayerOption, LeafDesignObject, RasterDesignObject } from '@/types'
+import type { RasterDesignObject } from '@/types'
 
 const store = useAppStore()
 const serial = useSerial()
+const jobExecution = useJobExecution(store, serial)
 const { activeDialog, confirm: confirmDialog, settleDialog, cancel: cancelDialog } = useDialog()
 const canvasRef = ref<InstanceType<typeof CanvasEditor>>()
 const consoleExpanded = ref(false)
@@ -106,85 +107,46 @@ const firmwareSuggestion = computed(() => {
 })
 const executionBlockReason = computed(() => store.isConnected ? controllerExecutionBlockReason(store.controllerProfile, store.machine) : null)
 
-async function compileCurrent() {
-  if (!store.hasImage) throw new Error('Importe uma arte antes de continuar.')
-  const compilation: GcodeLayerOption[] = []
-  for (const layer of store.layers) {
-    if (!layer.output) continue
-    const objects = store.designObjects.filter(object => object.kind !== 'group' && object.visible && (object.kind !== 'raster' || !object.referenceOnly) && object.layerId === layer.id) as LeafDesignObject[]
-    if (!objects.length) continue
-    const compiled: GcodeLayerOption['objects'] = []
-    for (const object of objects) {
-      if (object.kind === 'raster') {
-        const { imageData } = await processRasterObject(object)
-        compiled.push({ kind: 'raster', name: object.name, image: imageData, x: object.x, y: object.y, widthMm: object.widthMm, heightMm: object.heightMm, rotation: object.rotation })
-      } else compiled.push({ kind: 'vector', name: object.name, contours: object.contours, x: object.x, y: object.y, widthMm: object.widthMm, heightMm: object.heightMm, sourceWidthMm: object.sourceWidthMm, sourceHeightMm: object.sourceHeightMm, rotation: object.rotation, flipX: object.flipX, flipY: object.flipY })
-    }
-    compilation.push({ layer: cloneData(layer), objects: compiled })
-  }
-  if (!compilation.length) throw new Error('Nenhuma camada com saída ativa contém objetos compatíveis.')
-  const gcode = generateMultiLayerGcode({ layers: compilation, machine: cloneData(store.machine) })
-  store.generatedGcode = gcode
-  store.gcodeStats = analyzeGcode(gcode)
-  store.gcodeDirty = false
-  return gcode
-}
-
 async function validateJob() {
   try {
-    await compileCurrent()
-    const stats = store.gcodeStats!
-    store.addImportMessage('success', `G-code validado: ${stats.lineCount.toLocaleString('pt-BR')} linhas e ${stats.moveCount.toLocaleString('pt-BR')} movimentos.`)
+    const result = await compilePlateForStore(store)
+    store.addImportMessage('success', `${result.plateName}: G-code validado, ${result.stats.lineCount.toLocaleString('pt-BR')} linhas.`)
   } catch (error) { store.addImportMessage('error', String(error instanceof Error ? error.message : error)) }
 }
 
 async function previewJob() {
-  try { await compileCurrent(); showPreview.value = true }
-  catch (error) { store.addImportMessage('error', String(error instanceof Error ? error.message : error)) }
+  try {
+    const result = await compilePlateForStore(store)
+    if (store.activePlateId === result.plateId) showPreview.value = true
+  } catch (error) { store.addImportMessage('error', String(error instanceof Error ? error.message : error)) }
 }
 
-async function startJob() {
+async function executeJob(kind: 'job' | 'frame') {
   try {
-    if (!store.hasGcode || !store.gcodeStats) throw new Error('Valide ou pré-visualize o G-code atual antes de iniciar.')
-    if (executionBlockReason.value) throw new Error(executionBlockReason.value)
-    const gcode = store.generatedGcode
+    const plateId = store.activePlateId, revision = store.activeRuntime.revision
+    if (!store.hasGcode || !store.gcodeStats) throw new Error('Valide ou pré-visualize a mesa antes de iniciar.')
     const stats = store.gcodeStats
-    const activeLayers = store.layers.filter(layer => layer.output && store.designObjects.some(object => object.kind !== 'group' && object.layerId === layer.id)).length
     const confirmed = await confirmDialog({
-      title: 'Iniciar impressão',
-      message: `Iniciar trabalho com ${activeLayers} camada(s), ${stats.lineCount.toLocaleString('pt-BR')} linhas e tempo estimado de ${stats.estimatedTimeMin.toFixed(1)} min?\n\nA máquina fará homing e referenciará a mesa antes de iniciar. Confirme foco, ventilação e emergência física.`,
-      confirmLabel: 'Iniciar impressão',
+      title: kind === 'frame' ? 'Executar frame' : 'Iniciar impressão',
+      message: `${store.activePlate.name}: ${kind === 'frame' ? 'executar o contorno com laser desligado' : `${stats.lineCount.toLocaleString('pt-BR')} linhas, estimativa de ${stats.estimatedTimeMin.toFixed(1)} min`}?\n\nA máquina fará homing antes de iniciar. Confirme o posicionamento do material.`,
+      confirmLabel: kind === 'frame' ? 'Executar frame' : 'Iniciar impressão',
     })
-    if (!confirmed || store.isStreaming) return
+    if (!confirmed) return
     paused.value = false
-    await serial.homeAll()
-    if (!store.hasGcode || store.generatedGcode !== gcode || executionBlockReason.value) throw new Error('O trabalho mudou durante o homing. Valide o G-code novamente.')
-    await serial.streamGcode(gcode)
-  } catch (error) { store.addImportMessage('error', `Não foi possível iniciar: ${String(error instanceof Error ? error.message : error)}`) }
+    await jobExecution.execute(kind, plateId, revision)
+  } catch (error) { store.addImportMessage('error', String(error instanceof Error ? error.message : error)) }
 }
+function startJob() { return executeJob('job') }
+function frameJob() { return executeJob('frame') }
 
-async function frameJob() {
-  try {
-    if (!store.isConnected) return
-    if (!store.hasGcode) return store.addImportMessage('warning', 'Valide ou pré-visualize o G-code atual antes de executar o frame.')
-    if (executionBlockReason.value) throw new Error(executionBlockReason.value)
-    const stats = store.gcodeStats ?? analyzeGcode(store.generatedGcode)
-    const points = [{ x: stats.minX, y: stats.minY }, { x: stats.maxX, y: stats.minY }, { x: stats.maxX, y: stats.maxY }, { x: stats.minX, y: stats.maxY }]
-    const confirmed = await confirmDialog({
-      title: 'Executar frame',
-      message: 'Executar homing e depois o contorno do trabalho com o laser desligado?',
-      confirmLabel: 'Executar frame',
-    })
-    if (!confirmed || store.isStreaming) return
-    paused.value = false
-    await serial.homeAll()
-    if (!store.hasGcode || executionBlockReason.value) throw new Error('O trabalho mudou durante o homing. Valide o G-code novamente.')
-    await serial.streamGcode(generateFrameGcode(points, store.machine.travelSpeed))
-  }
-  catch (error) { store.addImportMessage('error', `Falha no frame: ${String(error)}`) }
-}
+watch(() => store.activePlateId, () => {
+  showPreview.value = false
+  vectorizeSourceId.value = null
+  cutOutlineSourceId.value = null
+}, { flush: 'sync' })
 
 async function homeMachine() {
+  if (store.runningJob) return
   try { await serial.homeAll() }
   catch (error) { store.addImportMessage('error', `Falha no homing: ${String(error)}`) }
 }
@@ -239,7 +201,7 @@ async function connect() {
 
 async function refreshPorts() {
   ports.value = (await serial.listPorts()).map(port => port.port_name)
-  if (!ports.value.includes(store.machine.port) && ports.value.length) store.machine.port = ports.value[0]
+  if (!store.runningJob && !ports.value.includes(store.machine.port) && ports.value.length) store.machine.port = ports.value[0]
 }
 
 onMounted(refreshPorts)

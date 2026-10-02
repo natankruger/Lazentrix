@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_MACHINE_SETTINGS } from '@/types'
-import { createLayer } from '@/stores/appStore'
-import { parseProject } from './projectFile'
+import { createLayer, defaultMaterial } from '@/stores/appStore'
+import { parseProject, serializeProject } from './projectFile'
 
 describe('disparo nos projetos', () => {
   it.each(['constant', 'dynamic'] as const)('migra V2 usando o modo %s do projeto, sem substituir escolhas explícitas', laserMode => {
@@ -10,9 +10,9 @@ describe('disparo nos projetos', () => {
     const loaded = parseProject({ version: 2, machine: { ...DEFAULT_MACHINE_SETTINGS, laserMode }, layers: [oldLayer, explicit], objects: [] }, {
       ...DEFAULT_MACHINE_SETTINGS, laserMode: laserMode === 'constant' ? 'dynamic' : 'constant',
     })
-    expect(loaded.layers.map(layer => layer.laserMode)).toEqual([laserMode, explicit.laserMode])
-    expect(loaded.layers[0].id).toBe(oldLayer.id)
-    expect(parseProject(JSON.parse(JSON.stringify(loaded)), DEFAULT_MACHINE_SETTINGS).layers).toEqual(loaded.layers)
+    expect(loaded.plates[0].layers.map(layer => layer.laserMode)).toEqual([laserMode, explicit.laserMode])
+    expect(loaded.plates[0].layers[0].id).toBe(oldLayer.id)
+    expect(parseProject(JSON.parse(JSON.stringify(loaded)), DEFAULT_MACHINE_SETTINGS).plates[0].layers).toEqual(loaded.plates[0].layers)
   })
 
   it('migra V1 usando laserSettings e mantém a associação e as potências antigas', () => {
@@ -21,13 +21,49 @@ describe('disparo nos projetos', () => {
       layers: [{ mode: 'image', color: '#123456', minPower: 100, maxPower: 750 }],
       objects: [{ layerColor: '#123456', originalDataUrl: 'data:image/png;base64,example' }],
     }, DEFAULT_MACHINE_SETTINGS)
-    expect(loaded).toMatchObject({ version: 2, machine: { laserMode: 'constant' } })
-    expect(loaded.layers[0]).toMatchObject({ laserMode: 'constant', minPowerPct: 10, maxPowerPct: 75 })
-    expect(loaded.objects[0].kind === 'raster' && loaded.objects[0].layerId).toBe(loaded.layers[0].id)
+    expect(loaded).toMatchObject({ version: 3, machine: { laserMode: 'constant' } })
+    expect(loaded.plates[0].layers[0]).toMatchObject({ laserMode: 'constant', minPowerPct: 10, maxPowerPct: 75 })
+    expect(loaded.plates[0].objects[0].kind === 'raster' && loaded.plates[0].objects[0].layerId).toBe(loaded.plates[0].layers[0].id)
   })
 
   it('usa o disparo antigo na camada inicial de V1 sem camadas', () => {
     const loaded = parseProject({ version: 1, laserSettings: { laserMode: 'constant' } }, DEFAULT_MACHINE_SETTINGS)
-    expect(loaded.layers[0].laserMode).toBe('constant')
+    expect(loaded.plates[0].layers[0].laserMode).toBe('constant')
+  })
+})
+
+describe('projeto com várias mesas', () => {
+  function project() {
+    return serializeProject(DEFAULT_MACHINE_SETTINGS, ['a', 'b'].map(id => ({ id, name: `Mesa ${id}`, material: defaultMaterial(DEFAULT_MACHINE_SETTINGS), layers: [createLayer()], objects: [] })), 'b')
+  }
+  it('salva mesas vazias, ordem, material e seleção ativa em V3', () => {
+    const saved = project()
+    saved.plates[1].material = { name: 'Papel', x: 5, y: 6, widthMm: 210, heightMm: 297 }
+    const loaded = parseProject(JSON.parse(JSON.stringify(saved)), DEFAULT_MACHINE_SETTINGS)
+    expect(loaded).toEqual(saved)
+    expect(loaded.activePlateId).toBe('b')
+  })
+
+  it('não serializa caches de imagens, histórico nem execução', () => {
+    const saved = project()
+    const legacy = parseProject({ version: 1, objects: [{ originalDataUrl: 'data:image/png;base64,x' }] }, DEFAULT_MACHINE_SETTINGS)
+    const image = legacy.plates[0].objects[0]
+    if (image.kind !== 'raster') throw new Error('Raster esperado')
+    image.processedDataUrl = 'cache'; image.imagePixelData = { width: 1, height: 1 } as ImageData
+    const result = serializeProject(legacy.machine, legacy.plates, legacy.activePlateId)
+    expect(result.plates[0].objects[0]).not.toHaveProperty('imagePixelData')
+    expect(result.plates[0].objects[0]).not.toHaveProperty('processedDataUrl')
+    expect(JSON.stringify(saved)).not.toMatch(/history|generatedGcode|runningJob/)
+  })
+
+  it.each(['ids', 'dimensions', 'active', 'references', 'cycle', 'version'])('recusa projeto inválido: %s', issue => {
+    const saved: any = project()
+    if (issue === 'ids') saved.plates[1].id = saved.plates[0].id
+    if (issue === 'dimensions') saved.plates[1].material.widthMm = -1
+    if (issue === 'active') saved.activePlateId = 'inexistente'
+    if (issue === 'references') saved.plates[0].objects = [{ id: 'g', kind: 'group', name: 'Grupo', parentId: null, childIds: ['ausente'] }]
+    if (issue === 'cycle') saved.plates[0].objects = [{ id: 'g', kind: 'group', name: 'Grupo', parentId: 'g', childIds: ['g'] }]
+    if (issue === 'version') saved.version = 100
+    expect(() => parseProject(saved, DEFAULT_MACHINE_SETTINGS)).toThrow()
   })
 })

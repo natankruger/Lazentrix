@@ -3,7 +3,7 @@
     <!-- ── Header Controls ── -->
     <div class="preview-header">
       <div class="header-left">
-        <span class="preview-title">⬡ PRÉ-VISUALIZAÇÃO DO TRABALHO</span>
+        <span class="preview-title">⬡ {{ store.activePlate.name }} · PRÉ-VISUALIZAÇÃO</span>
         <button
           class="prev-btn theme-toggle"
           @click="toggleTheme"
@@ -392,6 +392,13 @@ function draw() {
   ctx.strokeStyle = workAreaBorder
   ctx.lineWidth = 1 / scale.value
   ctx.strokeRect(0, 0, widthMm, heightMm)
+
+  const material = store.activePlate.material
+  ctx.save()
+  ctx.strokeStyle = '#d97706'
+  ctx.setLineDash([3, 2])
+  ctx.strokeRect(material.x, material.y, material.widthMm, material.heightMm)
+  ctx.restore()
 
   // Grid lines every 10mm and 50mm
   const gridStep = 10

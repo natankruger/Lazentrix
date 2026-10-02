@@ -27,6 +27,15 @@ async function synthetic(
   for (const [name, contents] of Object.entries(options.files ?? {})) zip.file(name, contents)
   return fileFrom(await zip.generateAsync({ type: 'uint8array' }))
 }
+
+async function drawingOnly(bytes: Uint8Array) {
+  const zip = await JSZip.loadAsync(bytes)
+  const settings = JSON.parse(await zip.file('Metadata2D/project_settings.json')!.async('text'))
+  for (const canvas of settings.canvas_settings) delete canvas.making_batch_list
+  zip.file('Metadata2D/project_settings.json', JSON.stringify(settings))
+  return fileFrom(await zip.generateAsync({ type: 'uint8array' }))
+}
+
 afterEach(() => vi.unstubAllGlobals())
 
 describe('fidelidade LAC', () => {
@@ -134,8 +143,8 @@ describe('fidelidade LAC', () => {
     expect(result.warnings.join(' ')).toMatch(/transformação inválida/)
   })
 
-  it('preserva os quatro Pokémon, as operações e as dimensões reais em 1.3', async () => {
-    const result = await parseLacFile(fileFrom(readFileSync(pokemonPath)))
+  it('preserva o canvas de desenho e suas dimensões quando não existem mesas de fabricação', async () => {
+    const result = await parseLacFile(await drawingOnly(readFileSync(pokemonPath)))
     const leaves = vectors(result.objects)
     expect(result.objects.filter(object => object.kind === 'group')).toHaveLength(4)
     expect(leaves).toHaveLength(36)
@@ -150,9 +159,34 @@ describe('fidelidade LAC', () => {
     expect(Math.abs(bounds.width - 272.973205)).toBeLessThan(.05)
     expect(Math.abs(bounds.height - 170.751503)).toBeLessThan(.05)
     expect(result.warnings.join(' ')).toMatch(/ultrapassa a mesa/)
-    const largerBed = await parseLacFile(fileFrom(readFileSync(pokemonPath)), { widthMm: 400, heightMm: 300 })
+    const largerBed = await parseLacFile(await drawingOnly(readFileSync(pokemonPath)), { widthMm: 400, heightMm: 300 })
     expect(boundsFromPoints(vectors(largerBed.objects).flatMap(objectCanvasPoints))).toEqual(bounds)
     expect(largerBed.warnings.join(' ')).not.toMatch(/ultrapassa a mesa/)
+  })
+
+  it('usa as transformações de fabricação dos quatro Pokémon, mantendo geometria e operações', async () => {
+    const bytes = readFileSync(pokemonPath)
+    const original = await parseLacFile(await drawingOnly(bytes))
+    const imported = await parseLacFile(fileFrom(bytes))
+    expect(imported.objects).toHaveLength(0)
+    expect(imported.plates).toHaveLength(1)
+    const content = imported.plates![0].content
+    expect(vectors(content.objects)).toHaveLength(36)
+    expect(vectors(content.objects).flatMap(o => o.contours)).toHaveLength(100)
+    expect(vectors(content.objects).filter(o => o.layerId === 'fill:#000000')).toHaveLength(32)
+    expect(vectors(content.objects).filter(o => o.layerId === 'line:#e40000')).toHaveLength(4)
+    const transforms: Record<string, [number, number]> = { 'Blocca 1': [-36.2979, -34.963], 'Blocca 2': [-177.069, 75.4096], 'Blocca 3': [-133.937, 33.8366], 'Blocca 6': [20.2214, -93.5127] }
+    for (const group of content.objects.filter(o => o.kind === 'group')) {
+      const before = original.objects.find(o => o.kind === 'group' && o.name === group.name)!
+      if (before.kind !== 'group') throw new Error('Grupo ausente')
+      const [dx, dy] = transforms[group.name]
+      for (let i = 0; i < group.childIds.length; i++) {
+        const a = content.objects.find(o => o.id === group.childIds[i])!, b = original.objects.find(o => o.id === before.childIds[i])!
+        if (a.kind === 'group' || b.kind === 'group') throw new Error('Folha esperada')
+        expect(a.x).toBeCloseTo(b.x + dx, 5); expect(a.y).toBeCloseTo(b.y + dy, 5)
+        expect(a.widthMm).toBeCloseTo(b.widthMm, 5); expect(a.heightMm).toBeCloseTo(b.heightMm, 5)
+      }
+    }
   })
 
   it('preserva LAC numa importação mista e mantém o ajuste do SVG', async () => {
@@ -162,9 +196,10 @@ describe('fidelidade LAC', () => {
     const original = await parseLacFile(lac)
     const mixed = await importArtworkFiles([lac, svg], { widthMm: 200, heightMm: 200 })
     const standaloneSvg = await importArtworkFiles([svg], { widthMm: 200, heightMm: 200 })
-    expect(vectors(mixed.objects).slice(0, 36).map(objectCanvasPoints)).toEqual(vectors(original.objects).map(objectCanvasPoints))
-    expect(objectCanvasPoints(vectors(mixed.objects)[36])).toEqual(objectCanvasPoints(vectors(standaloneSvg.objects)[0]))
-    expect(vectors(mixed.objects)[36]).toMatchObject({ x: 95, y: 95, widthMm: 10, heightMm: 10 })
+    expect(mixed.plates).toHaveLength(1)
+    expect(vectors(mixed.plates![0].content.objects).map(objectCanvasPoints)).toEqual(vectors(original.plates![0].content.objects).map(objectCanvasPoints))
+    expect(objectCanvasPoints(vectors(mixed.objects)[0])).toEqual(objectCanvasPoints(vectors(standaloneSvg.objects)[0]))
+    expect(vectors(mixed.objects)[0]).toMatchObject({ x: 95, y: 95, widthMm: 10, heightMm: 10 })
   })
 
   it('mantém edição, grupos e preenchimento ao salvar e reabrir em versão 2', async () => {
@@ -181,9 +216,9 @@ describe('fidelidade LAC', () => {
     store.commitHistory()
     const saved = JSON.parse(JSON.stringify({ version: 2, machine: store.machine, layers: store.layers, objects: store.designObjects }))
     const loaded = parseProject(saved, DEFAULT_MACHINE_SETTINGS)
-    expect(loaded.objects).toEqual(saved.objects)
-    expect(loaded.layers).toEqual(saved.layers)
-    expect(objectCanvasPoints(vectors(loaded.objects)[0])).toEqual(objectCanvasPoints(object))
-    expect(loaded.objects.filter(object => object.kind === 'group')).toHaveLength(4)
+    expect(loaded.plates[0].objects).toEqual(saved.objects)
+    expect(loaded.plates[0].layers).toEqual(saved.layers)
+    expect(objectCanvasPoints(vectors(loaded.plates[0].objects)[0])).toEqual(objectCanvasPoints(object))
+    expect(loaded.plates[0].objects.filter(object => object.kind === 'group')).toHaveLength(4)
   })
 })

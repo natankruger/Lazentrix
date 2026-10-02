@@ -2,7 +2,7 @@
   <aside class="objects-panel">
     <div class="panel-title">
       <span>OBJETOS</span>
-      <button title="Importar arte" @click="$emit('import')">＋</button>
+      <button :disabled="!store.canEditActivePlate" title="Importar arte" @click="$emit('import')">＋</button>
     </div>
 
     <div v-if="!rows.length" class="empty" @click="$emit('import')">
@@ -18,7 +18,7 @@
         class="object-row"
         :class="{ selected: store.selectedIds.includes(row.object.id), group: row.object.kind === 'group' }"
         :style="{ paddingLeft: `${8 + row.depth * 16}px` }"
-        draggable="true"
+        :draggable="store.canEditActivePlate"
         @dragstart="dragId = row.object.id"
         @dragover.prevent
         @drop="dropOn(row.object.id)"
@@ -28,29 +28,35 @@
         <span class="kind">{{ row.object.kind === 'group' ? '▾' : row.object.kind === 'raster' ? '▧' : '◇' }}</span>
         <span v-if="row.object.kind !== 'group'" class="swatch" :style="{ background: layerColor(row.object.layerId) }" />
         <span class="name" :title="row.object.name">{{ row.object.name }} <small v-if="row.object.kind === 'raster' && row.object.referenceOnly">Referência</small></span>
-        <button title="Mostrar/ocultar" @click.stop="toggleVisible(row.object.id)">{{ row.object.visible ? '◉' : '○' }}</button>
-        <button title="Bloquear/desbloquear" @click.stop="toggleLocked(row.object.id)">{{ row.object.locked ? '🔒' : '⌁' }}</button>
+        <button :disabled="!store.canEditActivePlate" title="Mostrar/ocultar" @click.stop="toggleVisible(row.object.id)">{{ row.object.visible ? '◉' : '○' }}</button>
+        <button :disabled="!store.canEditActivePlate" title="Bloquear/desbloquear" @click.stop="toggleLocked(row.object.id)">{{ row.object.locked ? '🔒' : '⌁' }}</button>
       </div>
     </div>
 
     <div class="object-actions">
-      <button :disabled="!store.selectedIds.length" title="Duplicar" @click="$emit('duplicate')">Duplicar</button>
-      <button :disabled="store.selectedLeafIds.length < 2" title="Agrupar" @click="store.groupSelection()">Agrupar</button>
-      <button :disabled="!canUngroup" title="Desagrupar" @click="store.ungroupSelection()">Desagrupar</button>
-      <button class="danger" :disabled="!store.selectedIds.length" title="Excluir" @click="$emit('delete')">Excluir</button>
+      <button :disabled="!store.canEditActivePlate || !store.selectedIds.length" title="Duplicar" @click="$emit('duplicate')">Duplicar</button>
+      <button :disabled="!store.canEditActivePlate || store.selectedLeafIds.length < 2" title="Agrupar" @click="store.groupSelection()">Agrupar</button>
+      <button :disabled="!store.canEditActivePlate || !canUngroup" title="Desagrupar" @click="store.ungroupSelection()">Desagrupar</button>
+      <button class="danger" :disabled="!store.canEditActivePlate || !store.selectedIds.length" title="Excluir" @click="$emit('delete')">Excluir</button>
+      <button :disabled="!store.canEditActivePlate || !store.selectedIds.length || store.plates.length < 2" @click="transferMode = 'copy'">Copiar para mesa…</button>
+      <button :disabled="!store.canEditActivePlate || !store.selectedIds.length || store.plates.length < 2" @click="transferMode = 'move'">Mover para mesa…</button>
     </div>
+    <TransferObjectsDialog v-if="transferMode" :move="transferMode === 'move'" @close="transferMode = null" />
   </aside>
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useAppStore } from '@/stores/appStore'
 import { useDialog } from '@/composables/useDialog'
+import TransferObjectsDialog from '@/components/TransferObjectsDialog.vue'
 import type { DesignObject } from '@/types'
 
 defineEmits<{ import: []; duplicate: []; delete: [] }>()
 const store = useAppStore()
 const { prompt: promptDialog } = useDialog()
+const transferMode = ref<'copy' | 'move' | null>(null)
+watch(() => store.activePlateId, () => { transferMode.value = null; lastSelectedIndex.value = -1; dragId.value = '' })
 const dragId = ref('')
 const lastSelectedIndex = ref(-1)
 
@@ -83,6 +89,8 @@ function select(id: string, event: MouseEvent) {
 }
 
 async function rename(id: string) {
+  if (!store.canEditActivePlate) return
+  const plateId = store.activePlateId
   const object = store.getObject(id)
   if (!object) return
   const name = (await promptDialog({
@@ -91,12 +99,13 @@ async function rename(id: string) {
     value: object.name,
     confirmLabel: 'Renomear',
   }))?.trim()
-  if (!name || name === object.name) return
+  if (store.activePlateId !== plateId || !store.canEditActivePlate || !name || name === object.name) return
   object.name = name
   store.commitHistory()
 }
 
 function toggleVisible(id: string) {
+  if (!store.canEditActivePlate) return
   const object = store.getObject(id)
   if (!object) return
   const value = !object.visible
@@ -112,6 +121,7 @@ function toggleVisible(id: string) {
 }
 
 function toggleLocked(id: string) {
+  if (!store.canEditActivePlate) return
   const object = store.getObject(id)
   if (!object) return
   const value = !object.locked
@@ -127,6 +137,7 @@ function toggleLocked(id: string) {
 }
 
 function dropOn(targetId: string) {
+  if (!store.canEditActivePlate) return
   if (!dragId.value || dragId.value === targetId) return
   const from = store.designObjects.findIndex(object => object.id === dragId.value)
   const to = store.designObjects.findIndex(object => object.id === targetId)

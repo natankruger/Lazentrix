@@ -49,6 +49,7 @@ import { LASER_MODES, LAYER_OPERATIONS, laserModeDescription } from '@/utils/las
 const props = defineProps<{ layer: LayerSettings; preset?: MaterialPreset | null }>()
 const emit = defineEmits<{ close: []; saved: [preset: MaterialPreset, created: boolean]; deleted: [presetId: string] }>()
 const store = useAppStore()
+const sourcePlateId = store.activePlateId, sourceRuntime = store.activeRuntime
 const nameInput = ref<HTMLInputElement>()
 const errors = ref<string[]>([])
 const confirmDelete = ref(false)
@@ -69,6 +70,7 @@ function save() {
   errors.value = validateMaterialPresetDraft(draft)
   if (errors.value.length) return
   try {
+    if (store.activePlateId !== sourcePlateId || store.activeRuntime !== sourceRuntime) throw new Error('A mesa mudou. Abra o material novamente.')
     const created = !draft.id
     const saved = store.saveMaterialPreset(draft, props.layer.id)
     emit('saved', saved, created)

@@ -1,0 +1,77 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createPinia, setActivePinia } from 'pinia'
+import { useAppStore } from '@/stores/appStore'
+import { useJobExecution } from './useJobExecution'
+
+function deferred() {
+  let resolve!: () => void, reject!: (error: Error) => void
+  const promise = new Promise<void>((yes, no) => { resolve = yes; reject = no })
+  return { promise, resolve, reject }
+}
+function preparedStore() {
+  const store = useAppStore()
+  store.isConnected = true
+  store.controllerProfile = { identity: 'GRBL', settingsText: '', homingEnabled: true, homingDirectionMask: 0, widthMm: 200, heightMm: 200, maxS: 1000 }
+  store.generatedGcode = 'G21\nG90\nM5\nG0 X10 Y20'
+  store.gcodeStats = { lineCount: 4, moveCount: 1, estimatedTimeMin: 1, minX: 10, minY: 20, maxX: 30, maxY: 40, widthMm: 20, heightMm: 20 }
+  store.gcodeDirty = false
+  return store
+}
+beforeEach(() => { setActivePinia(createPinia()); vi.stubGlobal('localStorage', { getItem: () => null, setItem: vi.fn() }) })
+afterEach(() => vi.unstubAllGlobals())
+
+describe('execução independente da aba aberta', () => {
+  it('reserva durante homing, bloqueia a origem e envia o snapshot após editar outra mesa', async () => {
+    const store = preparedStore(), first = store.activePlateId, gcode = store.generatedGcode
+    const home = deferred(), stream = deferred()
+    const serial = { homeAll: vi.fn(() => home.promise), streamGcode: vi.fn(() => stream.promise) }
+    const execution = useJobExecution(store, serial)
+    const pending = execution.execute('job', first, store.activeRuntime.revision)
+    expect(store.runningJob?.plateId).toBe(first)
+    expect(Object.isFrozen(store.runningJob?.machine)).toBe(true)
+    expect(() => store.addLayer()).toThrow(/bloqueada/)
+    expect(() => store.removePlate(first)).toThrow(/bloqueada/)
+    expect(() => store.clearProject()).toThrow(/término/)
+    const second = store.createPlate().id
+    store.updatePlateMaterial({ ...store.activePlate.material, widthMm: 100 })
+    store.generatedGcode = 'outro trabalho'; store.gcodeDirty = false
+    expect(() => store.transferObjects(first, true)).toThrow(/bloqueada/)
+    await expect(execution.execute('job', second, store.activeRuntime.revision)).rejects.toThrow(/ocupada/)
+    home.resolve(); await Promise.resolve(); await Promise.resolve()
+    expect(serial.streamGcode).toHaveBeenCalledWith(gcode)
+    expect(store.runningJob?.plateId).toBe(first)
+    // A pause or cancel request does not release the reservation; the stream must settle.
+    expect(store.canEditActivePlate).toBe(true)
+    store.switchPlate(first); expect(store.canEditActivePlate).toBe(false)
+    stream.resolve(); await pending
+    expect(store.runningJob).toBeNull(); expect(store.canEditActivePlate).toBe(true)
+  })
+
+  it.each(['home', 'stream'])('libera a reserva após falha em %s', async step => {
+    const store = preparedStore()
+    const serial = { homeAll: vi.fn(async () => { if (step === 'home') throw new Error('falha homing') }), streamGcode: vi.fn(async () => { throw new Error('falha envio') }) }
+    await expect(useJobExecution(store, serial).execute('job', store.activePlateId, store.activeRuntime.revision)).rejects.toThrow(/falha/)
+    expect(store.runningJob).toBeNull()
+    if (step === 'home') expect(serial.streamGcode).not.toHaveBeenCalled()
+  })
+
+  it('mantém a reserva até o stream confirmar o cancelamento', async () => {
+    const store = preparedStore(), stream = deferred()
+    const execution = useJobExecution(store, { homeAll: async () => {}, streamGcode: () => stream.promise })
+    const pending = execution.execute('job', store.activePlateId, store.activeRuntime.revision)
+    const rejected = expect(pending).rejects.toThrow(/cancelado/)
+    await Promise.resolve()
+    expect(store.runningJob).not.toBeNull()
+    stream.reject(new Error('cancelado')); await rejected
+    expect(store.runningJob).toBeNull()
+  })
+
+  it('recusa confirmação obsoleta e gera frame com os limites capturados', async () => {
+    const store = preparedStore(), serial = { homeAll: vi.fn(async () => {}), streamGcode: vi.fn(async (_gcode: string) => {}) }
+    const execution = useJobExecution(store, serial)
+    await expect(execution.execute('job', store.activePlateId, store.activeRuntime.revision - 1)).rejects.toThrow(/mudou/)
+    await execution.execute('frame', store.activePlateId, store.activeRuntime.revision)
+    expect(serial.streamGcode.mock.calls[0][0]).toContain('X10.000 Y20.000')
+    expect(serial.streamGcode.mock.calls[0][0]).not.toContain('M3')
+  })
+})

@@ -1,5 +1,5 @@
 import JSZip from 'jszip'
-import type { DesignObject, GroupDesignObject, ImportResult, LayerMode, RasterDesignObject, SuggestedLayer, VectorDesignObject } from '@/types'
+import type { DesignObject, GroupDesignObject, ImportResult, ImportedPlate, LayerMode, RasterDesignObject, SuggestedLayer, VectorDesignObject } from '@/types'
 import { makeId } from '@/stores/appStore'
 import { applyMatrix, contourBounds, flattenPathData, multiplyMatrix, normalizeContours, type Matrix2D } from '@/utils/vectorGeometry'
 import { validateObjectInWorkArea } from '@/utils/designGeometry'
@@ -85,48 +85,111 @@ export async function parseLacFile(file: File, workArea = { widthMm: 200, height
   const modelFile = zip.file('2D/2dmodel.json')
   if (!modelFile) throw new Error('O .lac não contém 2D/2dmodel.json.')
   const model = JSON.parse(await modelFile.async('text'))
-  const canvas = model?.canvas_list?.[0]
-  if (!canvas || !Array.isArray(canvas.obj_list)) throw new Error('Estrutura 2D do .lac inválida.')
-  if (canvas.obj_list.length > 10_000) throw new Error('O .lac contém objetos demais.')
-
+  const canvases = model?.canvas_list
+  if (!Array.isArray(canvases) || !canvases.length || canvases.some(c => !Array.isArray(c.obj_list))) throw new Error('Estrutura 2D do .lac inválida.')
+  if (canvases.reduce((count, c) => count + c.obj_list.length, 0) > 10_000) throw new Error('O .lac contém objetos demais.')
   const warnings: string[] = []
-  if (model.canvas_list.length > 1) warnings.push('O .lac contém vários canvases; apenas o primeiro foi importado.')
-  const objectMap = new Map<number, any>(canvas.obj_list.map((object: any) => [Number(object.obj_id), object]))
-  const referenced = new Set<number>([
-    ...(canvas.components ?? []),
-    ...canvas.obj_list.flatMap((object: any) => object.components ?? []),
-  ].map((component: any) => Number(component.obj_id)))
-  const processModes = new Map<number, LayerMode>()
-  const settingsFile = zip.file('Metadata2D/project_settings.json')
-  if (settingsFile) {
-    try {
-      const settings = JSON.parse(await settingsFile.async('text'))
-      const canvasSettings = settings?.canvas_settings?.find((item: any) => item.index === canvas.index)
-      for (const value of canvasSettings?.object_settings ?? []) {
-        const type = String(value.process_type ?? '')
-        if (!['LaserImageEngrave', 'LaserFillEngrave', 'LaserLineEngrave', 'LaserLineCut'].includes(type)) {
-          warnings.push(`Objeto ${value.obj_id}: operação “${type}” não suportada; modo de linha usado como padrão.`)
-        }
-        processModes.set(Number(value.obj_id), type === 'LaserImageEngrave' ? 'image' : type === 'LaserFillEngrave' ? 'fill' : 'line')
-      }
-    } catch { warnings.push('Configurações de operação inválidas; vetores importados em modo de linha.') }
-  } else {
-    warnings.push('O .lac não contém configurações de operação; vetores importados em modo de linha.')
+  async function metadata(path: string): Promise<any> {
+    const entry = zip.file(path)
+    if (!entry) return null
+    try { return JSON.parse(await entry.async('text')) }
+    catch { warnings.push(`${path}: metadados inválidos; confira as mesas importadas.`); return null }
   }
+  const settings = await metadata('Metadata2D/project_settings.json')
+  const making = await metadata('Metadata2D/making_result.json')
+  const budget = { instances: 0 }
+  const imported: ImportedPlate[] = []
+  let explicitPlates = canvases.length > 1
+  function matchMetadata(items: any[], source: any, position: number, count: number): any {
+    if (!Array.isArray(items)) return undefined
+    if (source.index != null) {
+      const matches = items.filter(item => item.index === source.index)
+      return matches.length === 1 ? matches[0] : undefined
+    }
+    return items.length === count ? items[position] : undefined
+  }
+  for (const canvas of canvases) {
+    const canvasSettings = settings?.canvas_settings?.find((c: any) => c.index === canvas.index)
+    const batches: any[] = canvasSettings?.making_batch_list ?? []
+    const fabrication = batches.some(b => Array.isArray(b.making_plate_list) && b.making_plate_list.length)
+    if (!fabrication) {
+      const content = await parseCanvas(zip, canvas, canvasSettings, workArea, budget)
+      imported.push({ name: canvas.name || `Mesa ${imported.length + 1}`, material: { name: 'Material', x: 0, y: 0, ...workArea }, content })
+      continue
+    }
+    explicitPlates = true
+    const covered = new Set<number>()
+    const objectMap = new Map<number, any>(canvas.obj_list.map((o: any) => [Number(o.obj_id), o]))
+    const cover = (id: number) => {
+      const pending = [id]
+      while (pending.length) {
+        const current = pending.pop()!
+        if (covered.has(current)) continue
+        covered.add(current)
+        for (const child of objectMap.get(current)?.components ?? []) pending.push(Number(child.obj_id))
+      }
+    }
+    const resultCanvas = making?.canvas_list?.find((c: any) => c.index === canvas.index)
+    for (const [batchIndex, batch] of batches.entries()) {
+      const sourcePlates: any[] = batch.making_plate_list ?? []
+      const resultBatch = matchMetadata(resultCanvas?.making_batch_list, batch, batchIndex, batches.length)
+      for (const [plateIndex, plate] of sourcePlates.entries()) {
+        if (plate.plate_mirror) throw new Error('Espelhamento de mesa de fabricação não suportado. A importação foi cancelada sem alterar o projeto.')
+        if (!Array.isArray(plate.components)) throw new Error('Mesa de fabricação sem componentes válidos.')
+        plate.components.forEach((c: any) => cover(Number(c.obj_id)))
+        const name = plate.name || `Mesa ${imported.length + 1}`
+        const resultPlate = matchMetadata(resultBatch?.making_plate_list, plate, plateIndex, sourcePlates.length)
+        const points = resultPlate?.polygon_points
+        let dimensions = { ...workArea }
+        if (Array.isArray(points) && points.length >= 3 && points.every(p => Number.isFinite(p.x) && Number.isFinite(p.y))) {
+          const widthMm = Math.max(...points.map(p => p.x)) - Math.min(...points.map(p => p.x))
+          const heightMm = Math.max(...points.map(p => p.y)) - Math.min(...points.map(p => p.y))
+          if (widthMm > 0 && heightMm > 0) dimensions = { widthMm, heightMm }
+          else warnings.push(`${name}: tamanho do material inválido; usadas as dimensões da máquina.`)
+        } else warnings.push(`${name}: tamanho do material não identificado; usadas as dimensões da máquina.`)
+        const content = await parseCanvas(zip, { ...canvas, components: plate.components }, canvasSettings, workArea, budget, undefined, false)
+        imported.push({ name, material: { name: batch.material_name || 'Material', x: 0, y: 0, ...dimensions }, content })
+      }
+    }
+    const leftovers = await parseCanvas(zip, canvas, canvasSettings, workArea, budget, covered)
+    if (leftovers.objects.some(o => o.kind !== 'group')) {
+      warnings.push('Artes fora das mesas de fabricação foram preservadas em “Não distribuídos”.')
+      imported.push({ name: 'Não distribuídos', material: { name: 'Material', x: 0, y: 0, ...workArea }, content: leftovers })
+    }
+  }
+  if (!imported.some(p => p.content.objects.some(o => o.kind !== 'group'))) throw new Error(`Nenhuma arte compatível foi encontrada no .lac. ${[...warnings, ...imported.flatMap(p => p.content.warnings)].slice(0, 5).join(' ')}`)
+  warnings.push('Configurações e comandos da máquina de origem foram ignorados por segurança.')
+  if (!explicitPlates) return { ...imported[0].content, warnings: [...warnings, ...imported[0].content.warnings] }
+  return { objects: [], suggestedLayers: [], plates: imported, warnings }
+}
+
+async function parseCanvas(zip: JSZip, canvas: any, canvasSettings: any, workArea: { widthMm: number; heightMm: number }, budget: { instances: number }, excluded = new Set<number>(), includeOrphans = true): Promise<ImportResult> {
+  const warnings: string[] = []
+  const objectMap = new Map<number, any>(canvas.obj_list.map((object: any) => [Number(object.obj_id), object]))
+  const referenced = new Set<number>([...(canvas.components ?? []), ...canvas.obj_list.flatMap((object: any) => object.components ?? [])].map((component: any) => Number(component.obj_id)))
+  const processModes = new Map<number, LayerMode>()
+  const unsupportedOperations = new Map<number, string>()
+  for (const value of canvasSettings?.object_settings ?? []) {
+    const type = String(value.process_type ?? '')
+    if (!['LaserImageEngrave', 'LaserFillEngrave', 'LaserLineEngrave', 'LaserLineCut'].includes(type)) unsupportedOperations.set(Number(value.obj_id), type)
+    processModes.set(Number(value.obj_id), type === 'LaserImageEngrave' ? 'image' : type === 'LaserFillEngrave' ? 'fill' : 'line')
+  }
+  if (!canvasSettings) warnings.push('O .lac não contém configurações de operação; vetores importados em modo de linha.')
 
   const objects: DesignObject[] = []
   const suggestions = new Map<string, SuggestedLayer>()
   const visited = new Set<number>()
-  let instanceCount = 0
 
   const visit = async (component: any, parentMatrix: Matrix2D, parentId: string | null, ancestors = new Set<number>()): Promise<string | null> => {
-    if (++instanceCount > 10_000) throw new Error('O .lac contém instâncias demais.')
     const sourceId = Number(component?.obj_id)
+    if (excluded.has(sourceId)) return null
+    if (++budget.instances > 10_000) throw new Error('O .lac contém instâncias demais.')
     const source = objectMap.get(sourceId)
     if (!source) {
       warnings.push(`Referência ao objeto ${sourceId} não encontrada.`)
       return null
     }
+    if (!visited.has(sourceId) && unsupportedOperations.has(sourceId)) warnings.push(`Objeto ${sourceId}: operação “${unsupportedOperations.get(sourceId)}” não suportada; modo de linha usado como padrão.`)
     visited.add(sourceId)
     const label = source.name || `Objeto ${sourceId}`
     if (ancestors.has(sourceId) || ancestors.size >= 128) {
@@ -215,17 +278,15 @@ export async function parseLacFile(file: File, workArea = { widthMm: 200, height
   }
 
   for (const component of canvas.components ?? []) await visit(component, [1, 0, 0, 1, 0, 0], null)
-  for (const source of canvas.obj_list) {
+  for (const source of includeOrphans ? canvas.obj_list : []) {
     if (visited.has(Number(source.obj_id)) || referenced.has(Number(source.obj_id)) || LAC_GROUP_TYPES.has(source.type)) continue
     warnings.push(`${source.name || `Objeto ${source.obj_id}`}: sem componente de posicionamento; coordenadas locais preservadas.`)
     await visit({ obj_id: source.obj_id, transform: '1 0 0 1 0 0' }, [1, 0, 0, 1, 0, 0], null)
   }
 
-  if (!objects.some(object => object.kind !== 'group')) throw new Error(`Nenhuma arte compatível foi encontrada no .lac. ${warnings.slice(0, 5).join(' ')}`.trim())
   if (objects.some(object => object.kind !== 'group' && !validateObjectInWorkArea(object, workArea).inside)) {
     warnings.push('A arte .lac ultrapassa a mesa; tamanho e posição originais foram preservados. Ajuste a arte ou a mesa antes de gerar o G-code.')
   }
-  warnings.push('Configurações e comandos da máquina de origem foram ignorados por segurança.')
   return { objects, suggestedLayers: [...suggestions.values()], warnings }
 }
 

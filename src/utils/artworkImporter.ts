@@ -7,7 +7,7 @@ import type {
   SuggestedLayer,
   VectorDesignObject,
 } from '@/types'
-import { makeId } from '@/stores/appStore'
+import { cloneData, makeId, type useAppStore } from '@/stores/appStore'
 import { normalizeContours, parseSvgDocument } from '@/utils/vectorGeometry'
 import { parseLacFile } from '@/utils/lacImporter'
 import { fitObjectsToWorkArea } from '@/utils/designGeometry'
@@ -171,7 +171,7 @@ async function importSvg(file: File, workArea: { widthMm: number; heightMm: numb
   }
 }
 
-export async function importArtworkFiles(files: File[], workArea: { widthMm: number; heightMm: number }): Promise<ImportResult> {
+export async function importArtworkFiles(files: File[], workArea: { widthMm: number; heightMm: number; x?: number; y?: number }, machineArea = workArea): Promise<ImportResult> {
   const merged: ImportResult = { objects: [], suggestedLayers: [], warnings: [] }
   const suggestions = new Map<string, SuggestedLayer>()
   const objectsToFit: DesignObject[] = []
@@ -180,16 +180,26 @@ export async function importArtworkFiles(files: File[], workArea: { widthMm: num
     if (file.size > MAX_ARTWORK_BYTES) throw new Error(`${file.name}: arquivo excede 100 MB.`)
     const name = file.name.toLowerCase()
     let result: ImportResult
-    if (name.endsWith('.lac')) result = await parseLacFile(file, workArea)
+    if (name.endsWith('.lac')) result = await parseLacFile(file, { widthMm: machineArea.widthMm, heightMm: machineArea.heightMm })
     else if (name.endsWith('.svg') || file.type === 'image/svg+xml') result = await importSvg(file, workArea, index * 4)
     else if (file.type.startsWith('image/')) result = await importRaster(file, workArea, index * 4)
     else throw new Error(`${file.name}: formato não suportado.`)
     if (!name.endsWith('.lac')) objectsToFit.push(...result.objects)
+    if (result.plates?.length) (merged.plates ??= []).push(...result.plates)
     merged.objects.push(...result.objects)
     result.suggestedLayers.forEach(layer => suggestions.set(layer.key, layer))
     merged.warnings.push(...result.warnings)
   }
   merged.suggestedLayers = [...suggestions.values()]
   fitObjectsToWorkArea(objectsToFit, workArea)
+  for (const object of objectsToFit) if (object.kind !== 'group') { object.x += workArea.x ?? 0; object.y += workArea.y ?? 0 }
   return merged
+}
+
+export async function importArtworkToStore(store: ReturnType<typeof useAppStore>, files: File[], importer = importArtworkFiles) {
+  const id = store.activePlateId, runtime = store.activeRuntime, revision = runtime.revision
+  store.assertEditable(id)
+  const result = await importer(files, cloneData(store.activePlate.material), { widthMm: store.machine.widthMm, heightMm: store.machine.heightMm })
+  if (store.plateRuntimes[id] !== runtime || runtime.revision !== revision) throw new Error('A mesa mudou durante a importação. Importe novamente.')
+  store.addImportResult(result, id)
 }

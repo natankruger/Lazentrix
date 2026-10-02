@@ -1,6 +1,6 @@
 <template>
   <section class="editor" @dragover.prevent @drop.prevent="dropFiles">
-    <div class="transform-bar">
+    <fieldset class="transform-bar" :disabled="!store.canEditActivePlate">
       <div class="anchor" title="Âncora de transformação">
         <button v-for="point in anchors" :key="point" :class="{ active: store.transformAnchor === point }" @click="store.transformAnchor = point; syncFields()" />
       </div>
@@ -11,9 +11,10 @@
       <label>A <span><input v-model.number="fields.height" type="number" min="0.1" step="0.1" :disabled="!bounds" @change="applyNumeric" /> mm</span></label>
       <label>Rot. <span><input v-model.number="fields.rotation" type="number" step="1" :disabled="selected.length !== 1" @change="applyNumeric" /> °</span></label>
       <button :class="{ active: store.snapEnabled }" title="Snap para grade, mesa e objetos" @click="store.snapEnabled = !store.snapEnabled">⌁ Snap</button>
-    </div>
+    </fieldset>
+    <PlateTabs />
 
-    <div ref="stage" class="stage" :class="store.canvasTheme" @auxclick.prevent @mousedown.middle.prevent>
+    <div id="plate-editor" role="tabpanel" :aria-labelledby="`plate-tab-${store.activePlateId}`" ref="stage" class="stage" :class="store.canvasTheme" @auxclick.prevent @mousedown.middle.prevent>
       <canvas ref="gridCanvas" class="grid" aria-hidden="true" />
       <canvas ref="bottomRuler" class="ruler ruler-bottom" aria-label="Régua horizontal em milímetros" />
       <canvas ref="leftRuler" class="ruler ruler-left" aria-label="Régua vertical em milímetros" />
@@ -32,6 +33,7 @@
       >👁</button>
     </div>
 
+    <div v-if="materialWarning" class="material-warning" role="status">{{ materialWarning }}</div>
     <input ref="artInput" hidden type="file" multiple accept="image/*,.svg,.lac" @change="pickArtwork" />
     <input ref="projectInput" hidden type="file" accept=".lazentrix,.lasercnc,.json" @change="pickProject" />
   </section>
@@ -42,15 +44,22 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } 
 import { ActiveSelection, Canvas, FabricImage, Point, Rect, type FabricObject } from 'fabric'
 import { cloneData, getRotatedBounds, makeId, toCanvasCoords, toMachineCoords, useAppStore } from '@/stores/appStore'
 import { useDialog } from '@/composables/useDialog'
-import { importArtworkFiles } from '@/utils/artworkImporter'
+import { importArtworkToStore } from '@/utils/artworkImporter'
 import { GRID_STEP_MM, snapMachinePointToGrid } from '@/utils/editorGrid'
 import { processRasterObject, invalidateRaster } from '@/utils/rasterProcessor'
-import { getObjectBounds } from '@/utils/designGeometry'
+import { getObjectBounds, validateObjectInWorkArea, WORK_AREA_TOLERANCE_MM } from '@/utils/designGeometry'
 import { createVectorShape } from '@/utils/vectorRendering'
-import { parseProject } from '@/utils/projectFile'
-import type { DesignObject, GroupDesignObject, LeafDesignObject, ProjectFileV2, RasterDesignObject, VectorDesignObject } from '@/types'
+import PlateTabs from '@/components/PlateTabs.vue'
+import { parseProject, serializeProject } from '@/utils/projectFile'
+import type { DesignObject, GroupDesignObject, LeafDesignObject, RasterDesignObject, VectorDesignObject } from '@/types'
 
 const store = useAppStore()
+const materialWarning = computed(() => {
+  const material = store.activePlate.material, machine = store.machine, t = WORK_AREA_TOLERANCE_MM
+  if (material.x < -t || material.y < -t || material.x + material.widthMm > machine.widthMm + t || material.y + material.heightMm > machine.heightMm + t) return 'O material ultrapassa a área da máquina. As medidas originais foram preservadas.'
+  if (store.designObjects.some(o => o.kind !== 'group' && (!validateObjectInWorkArea(o, machine).inside || !validateObjectInWorkArea({ ...o, x: o.x - material.x, y: o.y - material.y }, material).inside))) return 'Há desenhos fora do material ou da máquina. Confira antes de executar.'
+  return ''
+})
 const { confirm: confirmDialog } = useDialog()
 const stage = ref<HTMLDivElement>()
 const canvasElement = ref<HTMLCanvasElement>()
@@ -118,7 +127,7 @@ function syncFields() {
 
 function round(value: number) { return Math.round(value * 1000) / 1000 }
 
-function applyNumeric() {
+function applyNumeric() { if (!store.canEditActivePlate) return;
   const current = bounds.value
   if (!current || fields.width <= 0 || fields.height <= 0) return
   const ratio = anchorRatio()
@@ -143,11 +152,13 @@ function configureCanvasSize() {
   if (!canvas || !stage.value) return
   const width = Math.max(200, stage.value.clientWidth), height = Math.max(200, stage.value.clientHeight)
   canvas.setDimensions({ width, height })
-  const leftMarginMm = Math.max(20, store.machine.widthMm * .2)
-  const bottomMarginMm = Math.max(20, store.machine.heightMm * .2)
+  const extentWidth = Math.max(store.machine.widthMm, store.activePlate.material.x + store.activePlate.material.widthMm)
+  const extentHeight = Math.max(store.machine.heightMm, store.activePlate.material.y + store.activePlate.material.heightMm)
+  const leftMarginMm = Math.max(20, extentWidth * .2)
+  const bottomMarginMm = Math.max(20, extentHeight * .2)
   pxPerMm = Math.max(.05, Math.min(
-    (width - RULER_SIZE - 24) / (store.machine.widthMm + leftMarginMm),
-    (height - RULER_SIZE - 24) / (store.machine.heightMm + bottomMarginMm),
+    (width - RULER_SIZE - 24) / (extentWidth + leftMarginMm),
+    (height - RULER_SIZE - 24) / (extentHeight + bottomMarginMm),
   ))
   bedLeft = RULER_SIZE + 12 + leftMarginMm * pxPerMm
   bedTop = 12
@@ -363,7 +374,7 @@ function zoomCanvas(event: any) {
 
 function commonProps(object: LeafDesignObject, referencePreview = false) {
   const layer = store.layers.find(item => item.id === object.layerId)
-  const disabled = object.locked || !object.visible || !layer?.visible
+  const disabled = !store.canEditActivePlate || object.locked || !object.visible || !layer?.visible
   return {
     left: bedLeft + (object.x + object.widthMm / 2) * pxPerMm,
     top: bedTop + (object.y + object.heightMm / 2) * pxPerMm,
@@ -378,7 +389,7 @@ function commonProps(object: LeafDesignObject, referencePreview = false) {
 async function fabricFor(object: LeafDesignObject, referencePreview = false, previewTransform?: VectorDesignObject): Promise<FabricObject> {
   const layer = store.layers.find(item => item.id === object.layerId)
   if (object.kind === 'raster') {
-    const processed = await processRasterObject(object)
+    const processed = await processRasterObject(store.canEditActivePlate ? object : { ...object, imagePixelData: null, processedDataUrl: null })
     const image = await FabricImage.fromURL(processed.dataUrl)
     const geometry = previewTransform ?? object
     image.set({
@@ -402,6 +413,7 @@ async function fabricFor(object: LeafDesignObject, referencePreview = false, pre
 async function renderCanvas(keepSelection = true) {
   if (!canvas) return
   const token = ++renderToken
+  const plateId = store.activePlateId, revision = store.activeRuntime.revision
   const viewport: [number, number, number, number, number, number] = canvas.viewportTransform
     ? [...canvas.viewportTransform] as [number, number, number, number, number, number]
     : [1, 0, 0, 1, 0, 0]
@@ -415,6 +427,9 @@ async function renderCanvas(keepSelection = true) {
     originX: 'left', originY: 'top', fill: 'transparent', stroke: store.canvasTheme === 'light' ? '#94a3b8' : '#64748b', strokeWidth: 1, selectable: false, evented: false, excludeFromExport: true })
   ;(bed as any).isBed = true
   canvas.add(bed)
+  const material = store.activePlate.material
+  canvas.add(new Rect({ left: bedLeft + material.x * pxPerMm, top: bedTop + material.y * pxPerMm, width: material.widthMm * pxPerMm, height: material.heightMm * pxPerMm,
+    originX: 'left', originY: 'top', fill: '#f59e0b0a', stroke: '#d97706', strokeWidth: 1, strokeDashArray: [6, 4], selectable: false, evented: false, excludeFromExport: true }))
   const leaves = store.designObjects.filter((object): object is LeafDesignObject => object.kind !== 'group')
   const preview = referencePreviewSourceId.value
     ? leaves.find(object => object.kind === 'raster' && object.id === referencePreviewSourceId.value)
@@ -425,7 +440,7 @@ async function renderCanvas(keepSelection = true) {
     if (object.kind === 'raster' && object.referenceOnly && !object.visible && !isReferencePreview) continue
     try {
       const item = await fabricFor(object, isReferencePreview, isReferencePreview ? referenceLink.value?.vector : undefined)
-      if (token !== renderToken || !canvas) return
+      if (token !== renderToken || plateId !== store.activePlateId || revision !== store.activeRuntime.revision || !canvas) return
       canvas.add(item)
     } catch (error) {
       store.addImportMessage('error', `${object.name}: ${String(error)}`)
@@ -488,7 +503,7 @@ function snapObject(object: LeafDesignObject) {
   object.x += dx; object.y += dy
 }
 
-function syncFabricObject(item: FabricObject) {
+function syncFabricObject(item: FabricObject) { if (!store.canEditActivePlate) return;
   const id = (item as any).designId as string
   const object = store.getObject(id)
   if (!id || !object || object.kind === 'group') return
@@ -503,7 +518,7 @@ function syncFabricObject(item: FabricObject) {
   snapObject(object)
 }
 
-function objectModified(event: any) {
+function objectModified(event: any) { if (!store.canEditActivePlate) return;
   const target = event.target as FabricObject | undefined
   if (!target) return
   const items = target.type === 'activeselection' ? (target as ActiveSelection).getObjects() : [target]
@@ -511,14 +526,13 @@ function objectModified(event: any) {
   store.commitHistory(); store.requestCanvasRender()
 }
 
-function triggerImport() { artInput.value?.click() }
-function triggerOpenProject() { projectInput.value?.click() }
+function triggerImport() { if (!store.canEditActivePlate) return; artInput.value?.click() }
+function triggerOpenProject() { if (store.runningJob) return; projectInput.value?.click() }
 
 async function importFiles(files: File[]) {
-  if (!files.length) return
+  if (!files.length || !store.canEditActivePlate) return
   try {
-    const result = await importArtworkFiles(files, store.machine)
-    store.addImportResult(result)
+    await importArtworkToStore(store, files)
     store.addImportMessage('success', `${files.length} arquivo(s) importado(s).`)
   } catch (error) { store.addImportMessage('error', String(error instanceof Error ? error.message : error)) }
   if (artInput.value) artInput.value.value = ''
@@ -526,14 +540,8 @@ async function importFiles(files: File[]) {
 function pickArtwork(event: Event) { void importFiles([...(event.target as HTMLInputElement).files ?? []]) }
 function dropFiles(event: DragEvent) { void importFiles([...(event.dataTransfer?.files ?? [])]) }
 
-function projectObjects(): ProjectFileV2['objects'] {
-  return store.designObjects.map(object => object.kind === 'raster'
-    ? (({ imagePixelData: _a, processedDataUrl: _b, ...saved }) => saved)(object)
-    : cloneData(object))
-}
-
 function saveProject() {
-  const project: ProjectFileV2 = { version: 2, machine: cloneData(store.machine), layers: cloneData(store.layers), objects: projectObjects() }
+  const project = serializeProject(store.machine, store.plates, store.activePlateId)
   const blob = new Blob([JSON.stringify(project, null, 2)], { type: 'application/json' })
   const link = document.createElement('a'); link.href = URL.createObjectURL(blob)
   link.download = `${store.projectName.replace(/\.[^.]+$/, '') || 'trabalho'}.lazentrix`; link.click(); URL.revokeObjectURL(link.href)
@@ -542,20 +550,22 @@ function saveProject() {
 
 async function openProject(file: File) {
   try {
+    store.assertProjectReplaceable()
     const project = JSON.parse(await file.text())
     const loaded = parseProject(project, store.machine)
+    if (store.projectDirty && !await confirmDialog({ title: 'Descartar alterações?', message: 'Abrir este projeto substitui todas as mesas atuais.', confirmLabel: 'Abrir projeto' })) return
+    store.assertProjectReplaceable()
     store.machine = loaded.machine
-    store.layers = loaded.layers
-    store.designObjects = loaded.objects
-    if (project.version === 1) store.addImportMessage('warning', 'Projeto versão 1 migrado. O próximo salvamento usará a versão 2.')
-    store.synchronizeLinkedLayers()
-    store.activeLayerId = store.layers[0]?.id ?? ''; store.projectName = file.name; store.projectDirty = false; store.setSelection([]); store.resetHistory(); store.requestCanvasRender()
+    store.replacePlates(loaded.plates, loaded.activePlateId)
+    if (project.version !== 3) store.addImportMessage('warning', 'Projeto migrado. O próximo salvamento usará a versão 3, com suporte a várias mesas.')
+    store.projectName = file.name; store.projectDirty = false
   } catch (error) { store.addImportMessage('error', `Não foi possível abrir o projeto: ${String(error instanceof Error ? error.message : error)}`) }
   if (projectInput.value) projectInput.value.value = ''
 }
 function pickProject(event: Event) { const file = (event.target as HTMLInputElement).files?.[0]; if (file) void openProject(file) }
 
 async function newProject() {
+  if (store.runningJob) return
   if (store.projectDirty && !await confirmDialog({
     title: 'Descartar alterações?',
     message: 'As alterações do trabalho atual serão perdidas.',
@@ -564,7 +574,7 @@ async function newProject() {
   store.clearProject()
 }
 
-function duplicateSelection() {
+function duplicateSelection() { if (!store.canEditActivePlate) return;
   const copies: LeafDesignObject[] = store.selectedObjects.map(object => ({ ...cloneData(object), id: makeId(object.kind), name: `${object.name} cópia`, parentId: null, x: object.x + 5, y: object.y + 5, ...(object.kind === 'raster' ? { imagePixelData: null, processedDataUrl: null } : {}) } as LeafDesignObject))
   store.designObjects.push(...copies)
   if (copies.length > 1) {
@@ -574,11 +584,11 @@ function duplicateSelection() {
   store.commitHistory(); store.requestCanvasRender()
 }
 
-function deleteSelection() { store.removeObjects(store.selectedIds) }
-function groupSelection() { store.groupSelection(); store.requestCanvasRender() }
-function ungroupSelection() { store.ungroupSelection(); store.requestCanvasRender() }
+function deleteSelection() { if (!store.canEditActivePlate) return; store.removeObjects(store.selectedIds) }
+function groupSelection() { if (!store.canEditActivePlate) return; store.groupSelection(); store.requestCanvasRender() }
+function ungroupSelection() { if (!store.canEditActivePlate) return; store.ungroupSelection(); store.requestCanvasRender() }
 
-function align(kind: string) {
+function align(kind: string) { if (!store.canEditActivePlate) return;
   const selection = store.selectedObjects, box = store.selectionBounds
   if (selection.length < 2 || !box) return
   for (const object of selection) {
@@ -592,7 +602,7 @@ function align(kind: string) {
   store.commitHistory(); store.requestCanvasRender()
 }
 
-function distribute(axis: string) {
+function distribute(axis: string) { if (!store.canEditActivePlate) return;
   const list = [...store.selectedObjects].sort((a, b) => axis === 'horizontal' ? a.x - b.x : a.y - b.y)
   if (list.length < 3) return
   const first = axis === 'horizontal' ? list[0].x : list[0].y
@@ -602,7 +612,7 @@ function distribute(axis: string) {
   store.commitHistory(); store.requestCanvasRender()
 }
 
-function mirror(axis: 'x' | 'y') {
+function mirror(axis: 'x' | 'y') { if (!store.canEditActivePlate) return;
   store.selectedObjects.forEach(object => { if (axis === 'x') object.flipX = !object.flipX; else object.flipY = !object.flipY; if (object.kind === 'raster') invalidateRaster(object) })
   store.commitHistory(); store.requestCanvasRender()
 }
@@ -615,8 +625,8 @@ function fitToView() {
   viewRevision.value++
   void renderCanvas()
 }
-function undo() { store.undo() }
-function redo() { store.redo() }
+function undo() { if (!store.canEditActivePlate) return; store.undo() }
+function redo() { if (!store.canEditActivePlate) return; store.redo() }
 
 const arrowSteps: Record<string, [number, number]> = {
   ArrowLeft: [-1, 0],
@@ -627,8 +637,8 @@ const arrowSteps: Record<string, [number, number]> = {
 
 function onKey(event: KeyboardEvent) {
   const target = event.target
-  if (event.defaultPrevented || event.isComposing) return
-  if (target instanceof HTMLElement && (target.closest('input,select,textarea') || target.isContentEditable)) return
+  if (event.defaultPrevented || event.isComposing || !store.canEditActivePlate || document.querySelector('[aria-modal="true"]')) return
+  if (target instanceof HTMLElement && (target.closest('input,select,textarea,button,summary,[role=tab]') || target.isContentEditable)) return
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') { event.preventDefault(); event.shiftKey ? redo() : undo() }
   else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'y') { event.preventDefault(); redo() }
   else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'd') { event.preventDefault(); duplicateSelection() }
@@ -646,6 +656,21 @@ function onKey(event: KeyboardEvent) {
   }
 }
 
+watch(() => store.activePlateId, (_id, previous) => {
+  renderToken++
+  if (!canvas) return
+  const oldRuntime = store.plateRuntimes[previous]
+  if (oldRuntime) oldRuntime.viewport = [...canvas.viewportTransform]
+  syncingSelection = true
+  canvas.discardActiveObject()
+  syncingSelection = false
+  referencePreviewSourceId.value = null
+  const viewport = store.activeRuntime.viewport ?? [1, 0, 0, 1, 0, 0]
+  canvas.setViewportTransform(viewport)
+  viewZoom.value = viewport[0]
+  syncFields()
+}, { flush: 'sync' })
+watch(() => store.canEditActivePlate, () => void renderCanvas())
 watch(() => store.canvasRevision, () => void renderCanvas())
 watch(() => store.selectionRevision, () => { applyStoreSelection(); syncFields() })
 watch(referenceLink, value => {
@@ -675,6 +700,8 @@ defineExpose({ triggerImport, triggerOpenProject, saveProject, newProject, fitTo
 </script>
 
 <style scoped>
+.transform-bar { margin: 0; border: 0; min-width: 0; }
+.material-warning { padding: 5px 12px; color: #b45309; background: #f59e0b12; font-size: 12px; }
 .editor { height: 100%; min-width: 0; display: flex; flex-direction: column; background: var(--base); }
 .transform-bar { min-height: 46px; flex: 0 0 auto; display: flex; align-items: center; gap: 7px; padding: 6px 9px; overflow-x: auto; border-bottom: 1px solid var(--border); background: var(--panel); font-size: 12px; }
 .transform-bar label { display: flex; align-items: center; gap: 4px; white-space: nowrap; }.transform-bar label span { display: flex; align-items: center; color: var(--muted); }.transform-bar input { width: 62px; }

@@ -7,11 +7,23 @@ Aplicativo desktop para preparar trabalhos raster e vetoriais, gerar e simular G
 ### Projetos e área de trabalho
 
 - Criar, abrir e salvar projetos. Os novos projetos usam o formato `.lazentrix`; projetos `.lasercnc` existentes e arquivos JSON compatíveis continuam podendo ser abertos.
-- Migrar automaticamente projetos da versão 1 para o formato atual, versão 2.
-- Desfazer e refazer alterações durante a sessão.
+- Migrar automaticamente projetos V1/V2 para V3, que salva todas as mesas no mesmo arquivo.
+- Desfazer e refazer alterações por mesa durante a sessão (até 50 estados).
 - Configurar a mesa de trabalho em milímetros, com largura, altura e origem inferior esquerda, central ou inferior direita.
 - Ver régua, grade e dimensões da mesa; aplicar zoom, enquadrar e deslocar a visualização.
-- Importar vários arquivos de uma vez ou arrastá-los para a mesa. O tamanho é ajustado à área de trabalho quando necessário.
+- Importar vários arquivos de uma vez ou arrastá-los para a mesa. PNG/JPG/SVG são ajustados ao material; LAC mantém suas medidas originais.
+
+### Mesas em abas
+
+- As abas ficam acima do desenho, abaixo dos controles de posição. A aba selecionada é a mesa aberta.
+- Use `＋` para criar uma mesa, arraste para reordenar e use `×` para excluir com confirmação. A última mesa e a mesa em execução não podem ser excluídas.
+- Clique direito na aba ou `Shift+F10` abre as opções de configurar, renomear, duplicar, reordenar e excluir. Setas, Home e End navegam pelas abas.
+- “Configurar mesa…” abre material, formato A4/personalizado, dimensões e posição X/Y. Salvar aplica uma única alteração; cancelar conserva os valores anteriores. O contorno do material não desloca os desenhos.
+- Cada mesa conserva seus objetos, camadas, histórico, seleção, zoom e G-code. A máquina é compartilhada.
+- “Copiar para mesa…” pode ser desfeito no destino. “Mover para mesa…” exige confirmação e reinicia os históricos das duas mesas. Excluir mesas não pode ser desfeito.
+- LAC com mesas de fabricação cria abas com suas transformações; múltiplos canvases também são separados. Artes não distribuídas ficam em uma aba própria. Uma mesa LAC simples continua entrando na aba atual.
+- Durante um trabalho, outras mesas podem ser editadas, validadas e pré-visualizadas. Progresso, pausa e cancelamento continuam ligados à mesa em execução. Sua edição e as configurações da máquina permanecem bloqueadas até o encerramento.
+- Projetos não salvam históricos, imagens processadas, G-code ou execução. Não há fila automática nem exportação LAC.
 
 ### Importação de arte
 
@@ -45,12 +57,13 @@ Aplicativo desktop para preparar trabalhos raster e vetoriais, gerar e simular G
 - Escolher varredura horizontal, vertical ou cruzada; as passadas raster podem alternar o sentido do movimento.
 - Selecionar disparo constante (M3) ou dinâmico (M4) conforme a operação.
 - Salvar, editar, aplicar e excluir predefinições locais de material por tipo de operação; copiar/colar ajustes entre camadas.
+- Aplicar um material copia seus parâmetros. Editar o cadastro não atualiza camadas existentes; reaplique explicitamente quando desejar.
 - Converter a potência percentual para o valor S máximo configurado ou informado pela controladora (`$30`).
 
 ### G-code e pré-visualização
 
 - Gerar G-code de raster, contorno vetorial e preenchimento hachurado em várias camadas e passadas.
-- Validar se o percurso cabe na mesa e calcular linhas, movimentos, dimensões e tempo estimado.
+- Validar se os objetos de saída cabem no material e na máquina, e se o percurso cabe na mesa e calcular linhas, movimentos, dimensões e tempo estimado.
 - Inspecionar o percurso em uma prévia 2D com zoom, enquadramento, movimentos de deslocamento opcionais e simulação pausável.
 - Ajustar a velocidade da simulação entre 1× e 20×, avançar pelo percurso e acompanhar coordenadas, potência e progresso.
 - Gerar um frame de conferência ao redor da arte com o laser desligado.

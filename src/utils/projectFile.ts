@@ -1,7 +1,7 @@
-import type { DesignObject, MachineSettings, ProjectFileV2, RasterDesignObject } from '@/types'
-import { createLayer, makeId, migrateLayer } from '@/stores/appStore'
+import type { DesignObject, MachineSettings, ProjectFileV2, ProjectFileV3, Plate, RasterDesignObject } from '@/types'
+import { cloneData, createLayer, defaultMaterial, makeId, migrateLayer } from '@/stores/appStore'
 
-export function parseProject(project: any, defaults: MachineSettings): Omit<ProjectFileV2, 'objects'> & { objects: DesignObject[] } {
+function parseLegacyProject(project: any, defaults: MachineSettings): Omit<ProjectFileV2, 'objects'> & { objects: DesignObject[] } {
   if (project?.version === 2 && Array.isArray(project.objects) && Array.isArray(project.layers)) {
     const machine = { ...defaults, ...project.machine }
     return {
@@ -46,4 +46,86 @@ export function parseProject(project: any, defaults: MachineSettings): Omit<Proj
     }
   })
   return { version: 2, layers, objects, machine }
+}
+
+export function serializeProject(machine: MachineSettings, plates: Plate[], activePlateId: string): ProjectFileV3 {
+  return {
+    version: 3, machine: cloneData(machine), activePlateId,
+    plates: plates.map(plate => ({
+      id: plate.id, name: plate.name, material: cloneData(plate.material), layers: cloneData(plate.layers),
+      objects: plate.objects.map(object => object.kind === 'raster'
+        ? (({ imagePixelData, processedDataUrl, ...saved }) => cloneData(saved))(object)
+        : cloneData(object)),
+    })),
+  }
+}
+
+export function parseProject(project: any, defaults: MachineSettings): { version: 3; machine: MachineSettings; plates: Plate[]; activePlateId: string } {
+  let machine: MachineSettings
+  let plates: Plate[]
+  let activePlateId: string
+  if (project?.version === 3) {
+    machine = { ...defaults, ...project.machine }
+    if (!Array.isArray(project.plates) || !project.plates.length) throw new Error('O projeto precisa conter mesas.')
+    plates = cloneData(project.plates)
+    activePlateId = project.activePlateId
+  } else {
+    const legacy = parseLegacyProject(project, defaults)
+    machine = legacy.machine
+    const id = makeId('plate')
+    plates = [{ id, name: 'Mesa 1', material: defaultMaterial(machine), layers: legacy.layers.length ? legacy.layers : [createLayer()], objects: legacy.objects }]
+    activePlateId = id
+  }
+  const fail = (message: string): never => { throw new Error(`Projeto inválido: ${message}.`) }
+  const positive = (n: unknown) => typeof n === 'number' && Number.isFinite(n) && n > 0
+  if (![machine.widthMm, machine.heightMm, machine.maxS, machine.travelSpeed].every(positive)) fail('dimensões ou parâmetros da máquina')
+  if (!['esquerda', 'centro', 'direita'].includes(machine.originAlignment) || !['constant', 'dynamic'].includes(machine.laserMode)) fail('origem ou disparo da máquina')
+  if (plates.length > 1000) fail('mesas demais')
+  const ids = new Set<string>()
+  const unique = (id: string) => { if (typeof id !== 'string' || !id || ids.has(id)) fail('identificadores ausentes ou repetidos'); ids.add(id) }
+  for (const plate of plates) {
+    unique(plate.id)
+    if (typeof plate.name !== 'string' || !plate.name.trim()) fail('nome da mesa')
+    const material = plate.material
+    if (!material || typeof material.name !== 'string' || ![material.widthMm, material.heightMm].every(positive) || ![material.x, material.y].every(Number.isFinite)) fail('material da mesa')
+    if (!Array.isArray(plate.layers) || !plate.layers.length || !Array.isArray(plate.objects)) fail('camadas ou objetos')
+    const layerIds = new Set<string>()
+    for (const layer of plate.layers) {
+      unique(layer.id); layerIds.add(layer.id)
+      if (!['image', 'line', 'fill'].includes(layer.mode) || !['dynamic', 'constant'].includes(layer.laserMode)) fail('operação da camada')
+      if (![layer.feedRate, layer.passes, layer.lineSpacing, layer.linesPerMm, layer.dpi].every(positive) || !Number.isInteger(layer.passes)) fail('parâmetros da camada')
+      if (![layer.minPowerPct, layer.maxPowerPct].every(n => Number.isFinite(n) && n >= 0 && n <= 100)) fail('potência da camada')
+    }
+    const objects = new Map(plate.objects.map(o => [o.id, o]))
+    for (const object of plate.objects) {
+      unique(object.id)
+      if (!['raster', 'vector', 'group'].includes(object.kind)) fail('tipo de objeto')
+      if (object.parentId != null) {
+        const parent = objects.get(object.parentId)
+        if (!parent || parent.kind !== 'group' || !parent.childIds.includes(object.id)) fail('grupo pai ausente ou inconsistente')
+      }
+      if (object.kind === 'group') {
+        if (!Array.isArray(object.childIds) || new Set(object.childIds).size !== object.childIds.length) fail('filhos do grupo')
+        for (const id of object.childIds) if (!objects.has(id) || objects.get(id)!.parentId !== object.id) fail('referência de grupo')
+      } else {
+        if (!layerIds.has(object.layerId)) fail('camada do objeto ausente')
+        if (![object.x, object.y, object.rotation].every(Number.isFinite) || ![object.widthMm, object.heightMm, object.sourceWidthMm, object.sourceHeightMm].every(positive)) fail('geometria do objeto')
+        if (object.kind === 'vector') {
+          if (!Array.isArray(object.contours) || object.contours.some(c => !Array.isArray(c.points) || c.points.some(p => !Number.isFinite(p.x) || !Number.isFinite(p.y)))) fail('contornos')
+          if (object.sourceRasterId && objects.get(object.sourceRasterId)?.kind !== 'raster') fail('imagem de referência ausente')
+        } else {
+          if (typeof object.originalDataUrl !== 'string' || !object.originalDataUrl.startsWith('data:image/')) fail('imagem')
+          object.imagePixelData = null; object.processedDataUrl = null
+        }
+      }
+      const ancestors = new Set([object.id])
+      let parent = object.parentId
+      while (parent) {
+        if (ancestors.has(parent) || ancestors.size > 128) fail('hierarquia circular ou profunda demais')
+        ancestors.add(parent); parent = objects.get(parent)?.parentId ?? null
+      }
+    }
+  }
+  if (!plates.some(p => p.id === activePlateId)) fail('mesa ativa ausente')
+  return { version: 3, machine, plates, activePlateId }
 }
