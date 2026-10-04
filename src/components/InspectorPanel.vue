@@ -14,6 +14,17 @@
               <option v-for="item in store.layers" :key="item.id" :value="item.id" :disabled="!layerUsable(item)">{{ item.name }} · {{ modeLabel(item.mode) }} · {{ LASER_MODES[item.laserMode].label }}</option>
             </select>
           </label>
+          <div class="scale-controls">
+            <div class="scale-fields">
+              <label v-for="field in scaleFields" :key="field.axis">{{ field.label }}
+                <span class="unit-input"><input v-model="scaleDraft[field.axis]" type="number" min="0.01" step="0.01" placeholder="—" :disabled="!store.canScaleSelection" :aria-label="field.label" :aria-invalid="!!scaleError" :aria-describedby="scaleError ? 'object-scale-error' : undefined" @change="applyScale(field.axis)" /><span>%</span></span>
+              </label>
+            </div>
+            <button class="scale-reset" title="Restaurar escala para 100%" aria-label="Restaurar escala para 100%" :disabled="!store.canScaleSelection" @click="resetScale">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10a9 9 0 1 1 2 8M3 4v6h6" /></svg>
+            </button>
+          </div>
+          <p v-if="scaleError" id="object-scale-error" class="scale-error" role="alert">{{ scaleError }}</p>
           <div class="button-row">
             <button @click="$emit('mirror', 'x')">Espelhar H</button>
             <button @click="$emit('mirror', 'y')">Espelhar V</button>
@@ -94,9 +105,13 @@
           </div>
         </details>
         <section>
-          <div class="section-heading"><h3>MATERIAIS</h3><div><button @click="openNewMaterial">Novo</button><button :disabled="!activeMaterial" @click="openEditMaterial">Editar</button></div></div>
+          <div class="section-heading"><h3>MATERIAIS</h3><div><button :disabled="store.materialLibraryStatus !== 'ready'" @click="openNewMaterial">Novo</button><button :disabled="!activeMaterial || store.materialLibraryStatus !== 'ready'" @click="openEditMaterial">Editar</button></div></div>
+          <p v-if="store.materialLibraryStatus === 'loading' || store.materialLibraryStatus === 'saving'" role="status" class="hint">{{ store.materialLibraryStatus === 'loading' ? 'Carregando materiais…' : 'Salvando materiais…' }}</p>
+          <p v-if="store.materialLibraryError" role="alert" class="scale-error">{{ store.materialLibraryError }}</p>
+          <button v-if="store.materialLibraryStatus === 'error'" @click="store.initializeMaterialLibrary(true)">Tentar carregar novamente</button>
+          <p v-if="store.materialLibraryWarning" role="status" class="hint">{{ store.materialLibraryWarning }}</p>
           <label>Material
-            <select :value="activeMaterial?.id ?? ''" @change="selectMaterial(($event.target as HTMLSelectElement).value)">
+            <select :value="activeMaterial?.id ?? ''" :disabled="store.materialLibraryStatus !== 'ready'" @change="selectMaterial(($event.target as HTMLSelectElement).value)">
               <option value="">Personalizado</option>
               <option v-for="preset in matchingPresets" :key="preset.id" :value="preset.id">{{ preset.material }}</option>
             </select>
@@ -152,6 +167,7 @@ import type { LayerMode, LayerSettings, MaterialPreset, RasterDesignObject } fro
 import { isLayerCompatible } from '@/utils/designGeometry'
 import { LASER_MODES, LAYER_OPERATIONS, laserModeDescription } from '@/utils/laserMode'
 import MaterialDialog from '@/components/MaterialDialog.vue'
+import { commonObjectScale, type ScaleAxis } from '@/utils/objectScale'
 
 const props = defineProps<{ ports: string[]; firmwareSuggestion?: { maxS: number; widthMm: number; heightMm: number } | null }>()
 const emit = defineEmits<{ mirror: [axis: 'x' | 'y']; align: [kind: string]; distribute: [axis: string]; vectorize: [sourceId: string]; cutOutline: [sourceId: string]; connect: []; disconnect: []; home: []; jog: [x: number, y: number]; refreshPorts: [] }>()
@@ -164,6 +180,47 @@ const layerClipboard = ref<Partial<LayerSettings> | null>(null)
 const materialDialogOpen = ref(false)
 const editingPreset = ref<MaterialPreset | null>(null)
 const selected = computed(() => store.selectedObjects)
+const scaleDraft = reactive<Record<ScaleAxis, string | number>>({ both: '', x: '', y: '' })
+const scaleError = ref('')
+const scaleFields = computed(() => store.aspectLocked
+  ? [{ axis: 'both' as const, label: 'Escala' }]
+  : [{ axis: 'x' as const, label: 'Escala X' }, { axis: 'y' as const, label: 'Escala Y' }])
+const selectionScale = computed(() => ({
+  both: commonObjectScale(selected.value, 'both'),
+  x: commonObjectScale(selected.value, 'x'),
+  y: commonObjectScale(selected.value, 'y'),
+}))
+
+function syncScaleDraft() {
+  for (const axis of ['both', 'x', 'y'] as const) {
+    const value = selectionScale.value[axis]
+    scaleDraft[axis] = value === null ? '' : String(Number(value.toFixed(6)))
+  }
+}
+watch([selectionScale, () => store.selectionRevision, () => store.aspectLocked], () => {
+  syncScaleDraft()
+  scaleError.value = ''
+}, { immediate: true })
+
+function applyScale(axis: ScaleAxis) {
+  if (!store.canScaleSelection) return
+  try {
+    const draft = String(scaleDraft[axis]).trim()
+    if (!draft) throw new Error('Informe uma escala de pelo menos 0,01%.')
+    store.scaleSelection(Number(draft), axis)
+    scaleError.value = ''
+    syncScaleDraft()
+  } catch (error) {
+    scaleError.value = error instanceof Error ? error.message : String(error)
+  }
+}
+
+function resetScale() {
+  if (!store.canScaleSelection) return
+  store.scaleSelection(100)
+  scaleError.value = ''
+  syncScaleDraft()
+}
 const raster = computed(() => selected.value.length === 1 && selected.value[0].kind === 'raster' ? selected.value[0] as RasterDesignObject : null)
 const layer = computed(() => store.layers.find(item => item.id === store.activeLayerId) ?? null)
 const commonLayer = computed(() => selected.value.length && selected.value.every(item => item.layerId === selected.value[0].layerId) ? selected.value[0].layerId : '')
@@ -217,8 +274,8 @@ function selectMaterial(id: string) {
   if (!layer.value || !store.applyMaterialToLayer(layer.value.id, id || null)) return
   store.addImportMessage('success', id ? 'Material aplicado à camada.' : 'A camada agora usa ajustes personalizados.')
 }
-function openNewMaterial() { editingPreset.value = null; materialDialogOpen.value = true }
-function openEditMaterial() { if (activeMaterial.value) { editingPreset.value = activeMaterial.value; materialDialogOpen.value = true } }
+function openNewMaterial() { if (store.materialLibraryStatus !== 'ready') return; editingPreset.value = null; materialDialogOpen.value = true }
+function openEditMaterial() { if (store.materialLibraryStatus === 'ready' && activeMaterial.value) { editingPreset.value = activeMaterial.value; materialDialogOpen.value = true } }
 function materialSaved(preset: MaterialPreset, created: boolean) {
   materialDialogOpen.value = false
   store.addImportMessage('success', created ? `${preset.material} criado e aplicado à camada.` : `${preset.material} atualizado no cadastro. Reaplique para usar os novos valores.`)
@@ -238,6 +295,10 @@ function refreshPorts() { emit('refreshPorts') }
 
 <style scoped>
 .inspector { height: 100%; display: flex; flex-direction: column; min-width: 0; background: var(--panel); border-left: 1px solid var(--border); color: var(--text); }
+.scale-controls { display: flex; align-items: center; gap: 6px; }
+.scale-fields { flex: 1; min-width: 0; }
+.scale-reset { display: grid; place-items: center; flex: 0 0 28px; padding: 4px; }
+.scale-error { margin: 4px 0; color: var(--danger); font-size: 12px; }
 .tabs { height: 40px; display: grid; grid-template-columns: repeat(3, 1fr); border-bottom: 1px solid var(--border); }
 .tabs button { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; }
 .tabs button.active { color: var(--accent); border-bottom-color: var(--accent); background: var(--accent-soft); }

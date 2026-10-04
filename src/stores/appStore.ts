@@ -15,6 +15,8 @@ import type {
   LeafDesignObject,
   MachineSettings,
   MaterialPreset,
+  MaterialLibrary,
+  MaterialLibraryStatus,
   OriginAlignment,
   SerialConfig,
   StreamProgress,
@@ -24,6 +26,8 @@ import type {
 import { DEFAULT_MACHINE_SETTINGS } from '@/types'
 import { getObjectBounds, isLayerCompatible, transformLocalPoint } from '@/utils/designGeometry'
 import { isLaserMode } from '@/utils/laserMode'
+import { initializeImportedSize, scaledObjectGeometry, type ScaleAxis } from '@/utils/objectScale'
+import { createMaterialLibraryClient, emptyMaterialLibrary, MaterialLibraryError, type MaterialLibraryResult } from '@/utils/materialLibrary'
 
 export interface Point2D { x: number; y: number }
 
@@ -110,9 +114,6 @@ function loadPreferences(): { machine?: Partial<MachineSettings>; layers?: any[]
     const stored = current ?? legacy
     if (!stored) return {}
     const preferences = JSON.parse(stored)
-    if (legacy) {
-      try { localStorage.setItem(PREFERENCES_KEY, legacy) } catch {}
-    }
     return preferences
   } catch {
     return {}
@@ -185,7 +186,57 @@ export const useAppStore = defineStore('app', () => {
   const designObjects = computed({ get: () => activePlate.value.objects, set: (value: DesignObject[]) => { assertEditable(); activePlate.value.objects = value } })
   const selectedIds = computed({ get: () => activeRuntime.value.selectedIds, set: (value: string[]) => { activeRuntime.value.selectedIds = value } })
   const activeLayerId = computed({ get: () => activeRuntime.value.activeLayerId, set: (value: string) => { activeRuntime.value.activeLayerId = value } })
-  const materialPresets = ref<MaterialPreset[]>(Array.isArray(preferences.presets) ? preferences.presets : [])
+  const materialPresets = ref<MaterialPreset[]>([])
+  const materialLibrary = ref<MaterialLibrary>(emptyMaterialLibrary())
+  const materialLibraryStatus = ref<MaterialLibraryStatus>('loading')
+  const materialLibraryError = ref('')
+  const materialLibraryWarning = ref('')
+  const materialLibraryClient = createMaterialLibraryClient()
+  let materialInitialization: Promise<void> | null = null
+
+  function acceptMaterialLibrary(result: MaterialLibraryResult) {
+    materialLibrary.value = result.library
+    materialPresets.value = result.library.presets
+    if (result.warning) materialLibraryWarning.value = result.warning
+  }
+
+  function initializeMaterialLibrary(force = false): Promise<void> {
+    if (materialInitialization) return materialInitialization
+    if (!force && materialLibraryStatus.value === 'ready') return Promise.resolve()
+    materialLibraryStatus.value = 'loading'
+    materialLibraryError.value = ''
+    materialInitialization = (async () => {
+      try {
+        const loaded = await materialLibraryClient.load()
+        acceptMaterialLibrary(loaded)
+        acceptMaterialLibrary(await materialLibraryClient.migrate(loaded.library))
+        materialLibraryStatus.value = 'ready'
+        synchronizeLinkedLayers()
+        replaceHistoryHead()
+      } catch (error) {
+        materialLibraryStatus.value = 'error'
+        materialLibraryError.value = error instanceof Error ? error.message : String(error)
+      } finally { materialInitialization = null }
+    })()
+    return materialInitialization
+  }
+
+  async function persistMaterialChange(action: () => Promise<MaterialLibraryResult>) {
+    if (materialLibraryStatus.value !== 'ready') throw new Error(materialLibraryError.value || 'Aguarde o carregamento ou a gravação dos materiais.')
+    materialLibraryStatus.value = 'saving'
+    materialLibraryError.value = ''
+    try {
+      acceptMaterialLibrary(await action())
+      materialLibraryStatus.value = 'ready'
+    } catch (error) {
+      materialLibraryStatus.value = 'ready'
+      if (error instanceof MaterialLibraryError && error.code === 'conflict') {
+        try { acceptMaterialLibrary(await materialLibraryClient.load()) } catch { materialLibraryStatus.value = 'error' }
+      } else if (error instanceof MaterialLibraryError && ['unsupported', 'invalid'].includes(error.code)) materialLibraryStatus.value = 'error'
+      materialLibraryError.value = error instanceof Error ? error.message : String(error)
+      throw error
+    }
+  }
   const canvasTheme = ref<'light' | 'dark'>(preferences.canvasTheme ?? 'light')
   const canvasRevision = ref(0)
   const selectionRevision = ref(0)
@@ -256,6 +307,27 @@ export const useAppStore = defineStore('app', () => {
 
   const selectedLeafIds = computed(() => [...new Set(selectedIds.value.flatMap(descendantLeafIds))])
   const selectedObjects = computed(() => selectedLeafIds.value.map(getObject).filter((object): object is LeafDesignObject => !!object && object.kind !== 'group'))
+  const canScaleSelection = computed(() => canEditActivePlate.value && selectedObjects.value.length > 0 && selectedObjects.value.every(object => {
+    if (!layers.value.some(layer => layer.id === object.layerId && layer.visible)) return false
+    let current: DesignObject | undefined = object
+    while (current) {
+      if (current.locked || !current.visible) return false
+      current = current.parentId ? getObject(current.parentId) : undefined
+    }
+    return true
+  }))
+
+  function scaleSelection(percent: number, axis: ScaleAxis = 'both') {
+    assertEditable()
+    if (!canScaleSelection.value) throw new Error('A seleção está bloqueada ou indisponível para edição.')
+    const changes = selectedObjects.value.map(object => ({ object, geometry: scaledObjectGeometry(object, percent, axis) }))
+    for (const { object, geometry } of changes) {
+      initializeImportedSize(object)
+      Object.assign(object, geometry)
+    }
+    commitHistory()
+    requestCanvasRender()
+  }
   const selectedObject = computed(() => selectedIds.value.length === 1 ? getObject(selectedIds.value[0]) ?? null : null)
   const selectedObjectId = computed({
     get: () => selectedIds.value.length === 1 ? selectedIds.value[0] : null,
@@ -330,6 +402,7 @@ export const useAppStore = defineStore('app', () => {
   }
 
   function synchronizeLinkedLayers() {
+    if (materialLibraryStatus.value !== 'ready') return 0
     let changed = 0
     for (const layer of layers.value) {
       if (!layer.materialPresetId) continue
@@ -350,6 +423,7 @@ export const useAppStore = defineStore('app', () => {
 
   function applyMaterialToLayer(layerId: string, presetId: string | null): boolean {
     assertEditable()
+    if (materialLibraryStatus.value !== 'ready') return false
     const layer = layers.value.find(item => item.id === layerId)
     if (!layer) return false
     if (!presetId) {
@@ -373,25 +447,22 @@ export const useAppStore = defineStore('app', () => {
     return true
   }
 
-  function saveMaterialPreset(draft: MaterialPresetDraft, layerId: string): MaterialPreset {
+  async function saveMaterialPreset(draft: MaterialPresetDraft, layerId: string): Promise<MaterialPreset> {
+    if (materialLibraryStatus.value === 'saving') throw new Error('Aguarde a gravação dos materiais.')
+    await initializeMaterialLibrary()
     assertEditable()
     const errors = validateMaterialPresetDraft(draft)
     if (errors.length) throw new Error(errors[0])
     const sourceLayer = layers.value.find(item => item.id === layerId && item.mode === draft.operation)
     if (!sourceLayer) throw new Error('A camada selecionada não é compatível com este material.')
     const existing = draft.id ? materialPresets.value.find(item => item.id === draft.id) : undefined
-    if (existing) {
-      existing.material = draft.material.trim()
-      existing.description = draft.description.trim()
-      existing.settings.feedRate = draft.feedRate
-      existing.settings.minPowerPct = draft.minPowerPct
-      existing.settings.maxPowerPct = draft.maxPowerPct
-      existing.settings.passes = draft.passes
-      existing.settings.laserMode = draft.laserMode
-      existing.updatedAt = new Date().toISOString()
-      return existing
-    }
-    const preset: MaterialPreset = {
+    if (draft.id && !existing) throw new Error('O material não existe mais. Reabra o cadastro.')
+    const sourcePlateId = activePlateId.value
+    const preset: MaterialPreset = existing ? {
+      ...cloneData(existing), material: draft.material.trim(), description: draft.description.trim(),
+      settings: { ...cloneData(existing.settings), feedRate: draft.feedRate, minPowerPct: draft.minPowerPct,
+        maxPowerPct: draft.maxPowerPct, passes: draft.passes, laserMode: draft.laserMode }, updatedAt: new Date().toISOString(),
+    } : {
       id: makeId('preset'), material: draft.material.trim(), thicknessMm: null,
       operation: draft.operation, description: draft.description.trim(),
       settings: {
@@ -403,15 +474,19 @@ export const useAppStore = defineStore('app', () => {
       },
       updatedAt: new Date().toISOString(),
     }
-    materialPresets.value.push(preset)
-    applyMaterialToLayer(sourceLayer.id, preset.id)
-    return preset
+    await persistMaterialChange(() => materialLibraryClient.upsert(preset, materialLibrary.value.revision))
+    if (!existing) {
+      if (activePlateId.value === sourcePlateId && canEditActivePlate.value && layers.value.includes(sourceLayer)) applyMaterialToLayer(sourceLayer.id, preset.id)
+      else materialLibraryWarning.value = 'Material salvo. A mesa mudou; aplique o material manualmente.'
+    }
+    return materialPresets.value.find(item => item.id === preset.id)!
   }
 
-  function deleteMaterialPreset(id: string): boolean {
-    const index = materialPresets.value.findIndex(item => item.id === id)
-    if (index < 0) return false
-    materialPresets.value.splice(index, 1)
+  async function deleteMaterialPreset(id: string): Promise<boolean> {
+    if (materialLibraryStatus.value === 'saving') throw new Error('Aguarde a gravação dos materiais.')
+    await initializeMaterialLibrary()
+    if (!materialPresets.value.some(item => item.id === id)) return false
+    await persistMaterialChange(() => materialLibraryClient.remove(id, materialLibrary.value.revision))
     return true
   }
 
@@ -515,6 +590,8 @@ export const useAppStore = defineStore('app', () => {
         const layerId = layerMap.get(object.layerId)
         if (!layerId) throw new Error('Camada da arte importada não encontrada.')
         object.layerId = layerId
+        object.importedWidthMm = object.widthMm
+        object.importedHeightMm = object.heightMm
       }
     }
     plate.objects.push(...objects)
@@ -589,6 +666,7 @@ export const useAppStore = defineStore('app', () => {
       id: makeId('vector'), kind: 'vector', name: `${source.name} — vetor`, layerId: layer.id, parentId: null,
       x: source.x, y: source.y, widthMm: source.widthMm, heightMm: source.heightMm,
       sourceWidthMm: result.sourceWidthMm, sourceHeightMm: result.sourceHeightMm,
+      importedWidthMm: source.widthMm, importedHeightMm: source.heightMm,
       rotation: source.rotation, flipX: false, flipY: false, visible: true, locked: false,
       sourceColor: layer.color, contours: cloneData(result.contours), sourceRasterId: source.id,
     }
@@ -616,6 +694,7 @@ export const useAppStore = defineStore('app', () => {
       id: makeId('vector'), kind: 'vector', name: `${source.name} — corte destacado`, layerId: layer.id, parentId: null,
       x: center.x - result.widthMm / 2, y: center.y - result.heightMm / 2, widthMm: result.widthMm, heightMm: result.heightMm,
       sourceWidthMm: result.widthMm, sourceHeightMm: result.heightMm,
+      importedWidthMm: result.widthMm, importedHeightMm: result.heightMm,
       rotation: source.rotation, flipX: false, flipY: false, visible: true, locked: false,
       sourceColor: layer.color, contours: cloneData(result.contours),
     }
@@ -732,6 +811,7 @@ export const useAppStore = defineStore('app', () => {
 
   const stopPlateWatches = new Map<string, () => void>()
   function registerPlate(plate: Plate) {
+    for (const object of plate.objects) if (object.kind !== 'group') initializeImportedSize(object)
     plateRuntimes.value[plate.id] = { selectedIds: [], activeLayerId: plate.layers[0]?.id ?? '', history: [plateSnapshot(plate)], redoHistory: [], viewport: null, revision: 0, generatedGcode: '', gcodeStats: null, gcodeDirty: true }
     stopPlateWatches.set(plate.id, watch(() => {
       const current = plates.value.find(p => p.id === plate.id)
@@ -913,14 +993,19 @@ export const useAppStore = defineStore('app', () => {
   }, { deep: true, flush: 'sync' })
 
   let persistTimer: ReturnType<typeof setTimeout> | null = null
-  watch([machine, layers, materialPresets, canvasTheme], () => {
+  watch([machine, layers, canvasTheme], () => {
     if (persistTimer) clearTimeout(persistTimer)
     persistTimer = setTimeout(() => {
-      try { localStorage.setItem(PREFERENCES_KEY, JSON.stringify({ machine: machine.value, layers: layers.value, presets: materialPresets.value, canvasTheme: canvasTheme.value })) } catch {}
+      if (materialLibraryStatus.value !== 'ready') return
+      try {
+        const current = localStorage.getItem(PREFERENCES_KEY)
+        const previous = current ? JSON.parse(current) : {}
+        localStorage.setItem(PREFERENCES_KEY, JSON.stringify({ ...previous, machine: machine.value, layers: layers.value, canvasTheme: canvasTheme.value }))
+      }
+      catch { materialLibraryWarning.value = 'Não foi possível salvar as preferências locais. A biblioteca de materiais permanece separada.' }
     }, 200)
   }, { deep: true })
 
-  synchronizeLinkedLayers()
   resetHistory()
 
   return {
@@ -932,8 +1017,9 @@ export const useAppStore = defineStore('app', () => {
     workArea, originAlignment, serialConfig, laserSettings, isConnected, controllerProfile, workCoordinatesReady, isHoming, isStreaming, streamProgress,
     generatedGcode, gcodeStats, gcodeDirty, consoleMessages, showGcodePreview, showGcodeModal,
     hasImage, hasGcode, selectionBounds, history, redoHistory,
-    getObject, descendantLeafIds, setSelection, requestCanvasRender, applyControllerProfile, commitHistory, resetHistory, undo, redo,
+    getObject, descendantLeafIds, setSelection, canScaleSelection, scaleSelection, requestCanvasRender, applyControllerProfile, commitHistory, resetHistory, undo, redo,
     synchronizeLinkedLayers, applyMaterialToLayer, unlinkLayerMaterial, saveMaterialPreset, deleteMaterialPreset,
+    initializeMaterialLibrary, materialLibraryStatus, materialLibraryError, materialLibraryWarning,
     ensureLayer, addLayer, duplicateLayer, removeLayer, reorderLayer, addImportResult, assignSelectionToLayer, applyVectorization, applyCutOutline, updateObject, removeObjects,
     groupSelection, ungroupSelection, addConsoleMessage, clearConsole, addImportMessage, clearProject, toggleCanvasTheme,
   }

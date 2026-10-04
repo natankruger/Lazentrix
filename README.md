@@ -100,6 +100,20 @@ npm run tauri build
 
 ## Fluxo de uso
 
+### Biblioteca de materiais
+
+No Windows, o aplicativo Tauri instalado e o Tauri em desenvolvimento compartilham `%LOCALAPPDATA%\com.lazentrix.desktop\material-presets.json`. Abrir projetos, trocar mesas e atualizar o aplicativo não substitui essa biblioteca. O navegador comum usa uma biblioteca separada na chave local `lazentrix.material-presets`.
+
+O formato publicado é `{ schemaVersion: 1, revision, presets, migratedSources }`. Na inicialização, os materiais das chaves `lazentrix.preferences.v2` e `lasercnc.preferences.v2` são migrados independentemente, uma vez por origem/chave. IDs existentes têm prioridade; nomes iguais com IDs diferentes permanecem separados. As fontes antigas são preservadas, sem reimportar materiais excluídos. Campos desconhecidos e perfis antigos sem `laserMode` continuam compatíveis.
+
+Salvar e excluir aguardam a gravação definitiva. O arquivo é escrito por substituição atômica, com sincronização, bloqueio entre processos em `material-presets.lock` e conferência da revisão. Uma alteração em outra instância recarrega a lista e exige revisar o formulário antes de salvar novamente.
+
+`material-presets.json.bak` guarda a última biblioteca válida. Se o principal estiver corrompido, um backup válido é restaurado e o arquivo problemático é preservado em `material-presets.corrupt-*.json`, com aviso na interface. Sem backup válido, ou com schema mais novo que o suportado, alterações são bloqueadas e os dados permanecem intactos. Não apague esses arquivos para resolver um erro de leitura.
+
+Para recuperação de dados antigos do WebView, faça uma cópia datada dos registros extraídos antes de importar os perfis; nunca edite o LevelDB original. A identidade `com.lazentrix.desktop` participa dos diretórios persistentes e só pode mudar com migração explícita. A regra permanente e os requisitos de regressão estão em [AGENTS.md](AGENTS.md).
+
+### Preparar um trabalho
+
 1. Crie/abra um projeto ou importe uma ou mais artes para a mesa.
 2. Configure as dimensões da máquina e ajuste os objetos e as camadas.
 3. Selecione o material ou defina velocidade, potência, densidade e passadas.

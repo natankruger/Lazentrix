@@ -4,12 +4,12 @@
       <div class="anchor" title="Âncora de transformação">
         <button v-for="point in anchors" :key="point" :class="{ active: store.transformAnchor === point }" @click="store.transformAnchor = point; syncFields()" />
       </div>
-      <label>X <span><input v-model.number="fields.x" type="number" step="0.1" :disabled="!bounds" @change="applyNumeric" /> mm</span></label>
-      <label>Y <span><input v-model.number="fields.y" type="number" step="0.1" :disabled="!bounds" @change="applyNumeric" /> mm</span></label>
-      <label>L <span><input v-model.number="fields.width" type="number" min="0.1" step="0.1" :disabled="!bounds" @change="applyNumeric" /> mm</span></label>
+      <label>X <span><input v-model.number="fields.x" type="number" step="0.1" :disabled="!bounds" @change="applyNumeric('x')" /> mm</span></label>
+      <label>Y <span><input v-model.number="fields.y" type="number" step="0.1" :disabled="!bounds" @change="applyNumeric('y')" /> mm</span></label>
+      <label>L <span><input v-model.number="fields.width" type="number" min="0.1" step="0.1" :disabled="!bounds" @change="applyNumeric('width')" /> mm</span></label>
       <button class="link" :class="{ active: store.aspectLocked }" title="Manter proporção" @click="store.aspectLocked = !store.aspectLocked">🔗</button>
-      <label>A <span><input v-model.number="fields.height" type="number" min="0.1" step="0.1" :disabled="!bounds" @change="applyNumeric" /> mm</span></label>
-      <label>Rot. <span><input v-model.number="fields.rotation" type="number" step="1" :disabled="selected.length !== 1" @change="applyNumeric" /> °</span></label>
+      <label>A <span><input v-model.number="fields.height" type="number" min="0.1" step="0.1" :disabled="!bounds" @change="applyNumeric('height')" /> mm</span></label>
+      <label>Rot. <span><input v-model.number="fields.rotation" type="number" step="1" :disabled="selected.length !== 1" @change="applyNumeric('rotation')" /> °</span></label>
       <button :class="{ active: store.snapEnabled }" title="Snap para grade, mesa e objetos" @click="store.snapEnabled = !store.snapEnabled">⌁ Snap</button>
     </fieldset>
     <PlateTabs />
@@ -49,6 +49,7 @@ import { GRID_STEP_MM, snapMachinePointToGrid } from '@/utils/editorGrid'
 import { processRasterObject, invalidateRaster } from '@/utils/rasterProcessor'
 import { getObjectBounds, validateObjectInWorkArea, WORK_AREA_TOLERANCE_MM } from '@/utils/designGeometry'
 import { createVectorShape } from '@/utils/vectorRendering'
+import { initializeImportedSize, minimumObjectSize } from '@/utils/objectScale'
 import PlateTabs from '@/components/PlateTabs.vue'
 import { parseProject, serializeProject } from '@/utils/projectFile'
 import type { DesignObject, GroupDesignObject, LeafDesignObject, RasterDesignObject, VectorDesignObject } from '@/types'
@@ -121,26 +122,31 @@ function syncFields() {
   )
   Object.assign(fields, {
     x: round(machinePoint.x), y: round(machinePoint.y),
-    width: round(bounds.value.width), height: round(bounds.value.height), rotation: selected.value.length === 1 ? round(selected.value[0].rotation) : 0,
+    width: roundDimension(bounds.value.width), height: roundDimension(bounds.value.height), rotation: selected.value.length === 1 ? round(selected.value[0].rotation) : 0,
   })
 }
 
 function round(value: number) { return Math.round(value * 1000) / 1000 }
+function roundDimension(value: number) { return value < .001 ? Number(value.toPrecision(6)) : round(value) }
 
-function applyNumeric() { if (!store.canEditActivePlate) return;
+function applyNumeric(changedField: keyof typeof fields) { if (!store.canEditActivePlate) return;
   const current = bounds.value
   if (!current || fields.width <= 0 || fields.height <= 0) return
   const ratio = anchorRatio()
-  const targetAnchor = toCanvasCoords(fields.x, fields.y, store.workArea, store.originAlignment)
-  const targetLeft = targetAnchor.x - fields.width * ratio.x, targetTop = targetAnchor.y - fields.height * ratio.y
-  let sx = fields.width / Math.max(.001, current.width), sy = fields.height / Math.max(.001, current.height)
+  const currentAnchor = toMachineCoords(current.x + current.width * ratio.x, current.y + current.height * ratio.y, store.workArea, store.originAlignment)
+  const targetAnchor = toCanvasCoords(changedField === 'x' ? fields.x : currentAnchor.x, changedField === 'y' ? fields.y : currentAnchor.y, store.workArea, store.originAlignment)
+  let sx = changedField === 'width' ? fields.width / current.width : 1
+  let sy = changedField === 'height' ? fields.height / current.height : 1
   if (store.aspectLocked) {
-    const changedWidth = Math.abs(fields.width - current.width) >= Math.abs(fields.height - current.height)
-    if (changedWidth) sy = sx; else sx = sy
+    if (changedField === 'width') sy = sx
+    if (changedField === 'height') sx = sy
   }
+  const targetLeft = targetAnchor.x - current.width * sx * ratio.x, targetTop = targetAnchor.y - current.height * sy * ratio.y
   for (const object of selected.value) {
+    initializeImportedSize(object)
+    const minimum = minimumObjectSize(object)
     const cx = object.x + object.widthMm / 2, cy = object.y + object.heightMm / 2
-    object.widthMm = Math.max(.01, object.widthMm * sx); object.heightMm = Math.max(.01, object.heightMm * sy)
+    object.widthMm = Math.max(minimum.width, object.widthMm * sx); object.heightMm = Math.max(minimum.height, object.heightMm * sy)
     const nextCx = targetLeft + (cx - current.x) * sx, nextCy = targetTop + (cy - current.y) * sy
     object.x = nextCx - object.widthMm / 2; object.y = nextCy - object.heightMm / 2
     if (selected.value.length === 1) object.rotation = fields.rotation
@@ -509,8 +515,10 @@ function syncFabricObject(item: FabricObject) { if (!store.canEditActivePlate) r
   if (!id || !object || object.kind === 'group') return
   const center = item.getCenterPoint()
   const scaling = item.getObjectScaling()
-  object.widthMm = Math.max(.01, item.width * scaling.x / pxPerMm)
-  object.heightMm = Math.max(.01, item.height * scaling.y / pxPerMm)
+  initializeImportedSize(object)
+  const minimum = minimumObjectSize(object)
+  object.widthMm = Math.max(minimum.width, item.width * scaling.x / pxPerMm)
+  object.heightMm = Math.max(minimum.height, item.height * scaling.y / pxPerMm)
   object.x = (center.x - bedLeft) / pxPerMm - object.widthMm / 2
   object.y = (center.y - bedTop) / pxPerMm - object.heightMm / 2
   object.rotation = item.getTotalAngle()
@@ -682,7 +690,7 @@ watch(referenceLink, value => {
 watch(() => [store.machine.widthMm, store.machine.heightMm], () => { syncFields(); fitToView() })
 watch(() => store.machine.originAlignment, () => { syncFields(); drawGrid(); drawRulers() })
 watch(() => store.canvasTheme, () => void renderCanvas())
-watch(bounds, syncFields, { deep: true })
+watch(bounds, syncFields, { deep: true, immediate: true })
 
 onMounted(async () => {
   await nextTick()

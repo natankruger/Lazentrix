@@ -1,5 +1,6 @@
 import type { DesignObject, MachineSettings, ProjectFileV2, ProjectFileV3, Plate, RasterDesignObject } from '@/types'
 import { cloneData, createLayer, defaultMaterial, makeId, migrateLayer } from '@/stores/appStore'
+import { initializeImportedSize } from '@/utils/objectScale'
 
 function parseLegacyProject(project: any, defaults: MachineSettings): Omit<ProjectFileV2, 'objects'> & { objects: DesignObject[] } {
   if (project?.version === 2 && Array.isArray(project.objects) && Array.isArray(project.layers)) {
@@ -110,6 +111,10 @@ export function parseProject(project: any, defaults: MachineSettings): { version
       } else {
         if (!layerIds.has(object.layerId)) fail('camada do objeto ausente')
         if (![object.x, object.y, object.rotation].every(Number.isFinite) || ![object.widthMm, object.heightMm, object.sourceWidthMm, object.sourceHeightMm].every(positive)) fail('geometria do objeto')
+        for (const value of [object.importedWidthMm, object.importedHeightMm]) {
+          if (value !== undefined && !positive(value)) fail('dimensões de importação do objeto')
+        }
+        initializeImportedSize(object)
         if (object.kind === 'vector') {
           if (!Array.isArray(object.contours) || object.contours.some(c => !Array.isArray(c.points) || c.points.some(p => !Number.isFinite(p.x) || !Number.isFinite(p.y)))) fail('contornos')
           if (object.sourceRasterId && objects.get(object.sourceRasterId)?.kind !== 'raster') fail('imagem de referência ausente')

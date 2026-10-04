@@ -82,6 +82,8 @@ export interface DesignObjectBase {
   heightMm: number
   sourceWidthMm: number
   sourceHeightMm: number
+  importedWidthMm?: number
+  importedHeightMm?: number
   rotation: number
   flipX: boolean
   flipY: boolean
@@ -222,6 +224,21 @@ export interface MaterialPreset {
     'feedRate' | 'minPowerPct' | 'maxPowerPct' | 'passes' | 'lineSpacing' |
     'linesPerMm' | 'dpi' | 'dither' | 'conversionTool' | 'ditherAlgorithm' | 'scanDirection'> & { laserMode?: LaserMode }
   updatedAt: string
+}
+
+export interface MaterialLibrary {
+  schemaVersion: 1
+  revision: number
+  presets: MaterialPreset[]
+  migratedSources: string[]
+  [key: string]: unknown
+}
+
+export type MaterialLibraryStatus = 'loading' | 'ready' | 'saving' | 'error'
+
+export interface MaterialMigrationSource {
+  source: string
+  presets: MaterialPreset[]
 }
 
 export interface SuggestedLayer {

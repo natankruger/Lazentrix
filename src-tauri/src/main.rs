@@ -2,6 +2,8 @@
 
 mod serial;
 mod cut_outline;
+mod material_library;
+use material_library::{load_material_library, migrate_material_presets, upsert_material_preset, delete_material_preset};
 #[cfg(test)]
 mod cut_outline_regression;
 
@@ -337,6 +339,10 @@ fn main() {
             list_serial_ports,
             get_serial_log,
             create_cut_outline_v2,
+            load_material_library,
+            migrate_material_presets,
+            upsert_material_preset,
+            delete_material_preset,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

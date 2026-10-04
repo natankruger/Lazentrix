@@ -3,9 +3,14 @@ import { nextTick } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import type { CutOutlineResult, RasterDesignObject, VectorDesignObject } from '@/types'
 import { createLayer, toCanvasCoords, toMachineCoords, useAppStore, validateMaterialPresetDraft } from './appStore'
+import { MATERIAL_LIBRARY_KEY } from '@/utils/materialLibrary'
+
+const preferenceMemory = new Map<string, string>()
+beforeEach(() => { preferenceMemory.clear(); vi.useFakeTimers() })
+afterEach(() => { vi.clearAllTimers(); vi.restoreAllMocks(); vi.useRealTimers() })
 
 Object.defineProperty(globalThis, 'localStorage', {
-  value: { getItem: () => null, setItem: () => undefined },
+  value: { getItem: (key: string) => preferenceMemory.get(key) ?? null, setItem: (key: string, value: string) => { preferenceMemory.set(key, value) } },
   configurable: true,
 })
 
@@ -75,6 +80,7 @@ describe('atribuição de camada', () => {
     expect(store.selectedIds).toEqual([vector.id])
     expect(vector.sourceRasterId).toBe('raster')
     expect(vector.rotation).toBe(15)
+    expect(vector).toMatchObject({ importedWidthMm: 20, importedHeightMm: 10 })
     expect(raster.referenceOnly).toBe(true)
     expect(raster.visible).toBe(false)
     expect(store.layers.find(layer => layer.id === vector.layerId)?.mode).toBe('line')
@@ -105,6 +111,7 @@ describe('atribuição de camada', () => {
     expect(raster).toMatchObject({ visible: true })
     expect(raster.referenceOnly).toBeUndefined()
     expect(vector).toMatchObject({ x: 10, y: 20, widthMm: 14, heightMm: 12, rotation: 0 })
+    expect(vector).toMatchObject({ importedWidthMm: 14, importedHeightMm: 12 })
     expect(vector.sourceRasterId).toBeUndefined()
     expect(store.layers.find(layer => layer.id === vector.layerId)).toMatchObject({ name: 'Corte destacado', mode: 'line' })
     expect(store.gcodeDirty).toBe(true)
@@ -131,27 +138,27 @@ describe('atribuição de camada', () => {
     expect((store.getObject('vector') as VectorDesignObject).sourceRasterId).toBeUndefined()
   })
 
-  it('cria um material, vincula e aplica seus valores à camada', () => {
+  it('cria um material, vincula e aplica seus valores à camada', async () => {
     const store = useAppStore()
     const layer = { ...createLayer('line'), id: 'line' }
     store.layers = [layer]
     store.resetHistory()
 
-    const preset = store.saveMaterialPreset({ material: 'MDF 3 mm', description: 'Corte limpo', operation: 'line', laserMode: 'dynamic', feedRate: 650, minPowerPct: 10, maxPowerPct: 92, passes: 3 }, layer.id)
+    const preset = await store.saveMaterialPreset({ material: 'MDF 3 mm', description: 'Corte limpo', operation: 'line', laserMode: 'dynamic', feedRate: 650, minPowerPct: 10, maxPowerPct: 92, passes: 3 }, layer.id)
 
     expect(layer).toMatchObject({ materialPresetId: preset.id, feedRate: 650, maxPowerPct: 92, passes: 3 })
     expect(store.history).toHaveLength(2)
   })
 
-  it('editar um material conserva as cópias aplicadas às camadas', () => {
+  it('editar um material conserva as cópias aplicadas às camadas', async () => {
     const store = useAppStore()
     const first = { ...createLayer('line'), id: 'first' }
     const second = { ...createLayer('line'), id: 'second' }
     store.layers = [first, second]
-    const preset = store.saveMaterialPreset({ material: 'Acrílico', description: '', operation: 'line', laserMode: 'dynamic', feedRate: 500, minPowerPct: 10, maxPowerPct: 80, passes: 2 }, first.id)
+    const preset = await store.saveMaterialPreset({ material: 'Acrílico', description: '', operation: 'line', laserMode: 'dynamic', feedRate: 500, minPowerPct: 10, maxPowerPct: 80, passes: 2 }, first.id)
     store.applyMaterialToLayer(second.id, preset.id)
 
-    store.saveMaterialPreset({ id: preset.id, material: 'Acrílico preto', description: 'Atualizado', operation: 'line', laserMode: 'dynamic', feedRate: 350, minPowerPct: 15, maxPowerPct: 95, passes: 4 }, first.id)
+    await store.saveMaterialPreset({ id: preset.id, material: 'Acrílico preto', description: 'Atualizado', operation: 'line', laserMode: 'dynamic', feedRate: 350, minPowerPct: 15, maxPowerPct: 95, passes: 4 }, first.id)
 
     expect(first).toMatchObject({ feedRate: 500, maxPowerPct: 80, passes: 2 })
     expect(second).toMatchObject({ feedRate: 500, maxPowerPct: 80, passes: 2 })
@@ -160,39 +167,40 @@ describe('atribuição de camada', () => {
     expect(second.feedRate).toBe(500)
   })
 
-  it('limita o material ao mesmo tipo de impressão da camada', () => {
+  it('limita o material ao mesmo tipo de impressão da camada', async () => {
     const store = useAppStore()
     const imageLayer = { ...createLayer('image'), id: 'image' }
     const lineLayer = { ...createLayer('line'), id: 'line' }
     store.layers = [imageLayer, lineLayer]
-    const preset = store.saveMaterialPreset({ material: 'MDF para gravar', description: '', operation: 'image', laserMode: 'dynamic', feedRate: 800, minPowerPct: 10, maxPowerPct: 70, passes: 2 }, imageLayer.id)
+    const preset = await store.saveMaterialPreset({ material: 'MDF para gravar', description: '', operation: 'image', laserMode: 'dynamic', feedRate: 800, minPowerPct: 10, maxPowerPct: 70, passes: 2 }, imageLayer.id)
 
     expect(store.applyMaterialToLayer(lineLayer.id, preset.id)).toBe(false)
     expect(lineLayer.materialPresetId).toBeNull()
     expect(imageLayer.materialPresetId).toBe(preset.id)
   })
 
-  it('desvincula ajuste manual e preserva valores ao excluir material', () => {
+  it('desvincula ajuste manual e preserva valores ao excluir material', async () => {
     const store = useAppStore()
     const first = { ...createLayer('line'), id: 'first' }
     const second = { ...createLayer('line'), id: 'second' }
     store.layers = [first, second]
-    const preset = store.saveMaterialPreset({ material: 'Madeira', description: '', operation: 'line', laserMode: 'dynamic', feedRate: 700, minPowerPct: 10, maxPowerPct: 90, passes: 2 }, first.id)
+    const preset = await store.saveMaterialPreset({ material: 'Madeira', description: '', operation: 'line', laserMode: 'dynamic', feedRate: 700, minPowerPct: 10, maxPowerPct: 90, passes: 2 }, first.id)
     store.applyMaterialToLayer(second.id, preset.id)
 
     store.unlinkLayerMaterial(first.id)
     first.feedRate = 900
-    store.deleteMaterialPreset(preset.id)
+    await store.deleteMaterialPreset(preset.id)
 
     expect(first).toMatchObject({ materialPresetId: null, feedRate: 900 })
     expect(second).toMatchObject({ materialPresetId: preset.id, feedRate: 700, maxPowerPct: 90, passes: 2 })
   })
 
-  it('remove vínculo inexistente sem alterar os valores copiados', () => {
+  it('remove vínculo inexistente sem alterar os valores copiados', async () => {
     const store = useAppStore()
     const layer = { ...createLayer('image'), id: 'image', materialPresetId: 'ausente', feedRate: 333, maxPowerPct: 44, passes: 5 }
     store.layers = [layer]
 
+    await store.initializeMaterialLibrary()
     store.synchronizeLinkedLayers()
 
     expect(layer).toMatchObject({ materialPresetId: null, feedRate: 333, maxPowerPct: 44, passes: 5 })
@@ -235,10 +243,10 @@ describe('disparo e persistência das camadas', () => {
     expect(store.layers.map(layer => layer.laserMode)).toEqual(['constant', 'constant', 'constant'])
   })
 
-  it('desvincula edição manual, invalida G-code e restaura o disparo e vínculo em undo/redo', () => {
+  it('desvincula edição manual, invalida G-code e restaura o disparo e vínculo em undo/redo', async () => {
     const store = useAppStore()
     const layer = store.addLayer('line')
-    const preset = store.saveMaterialPreset({ material: 'MDF', description: '', operation: 'line', laserMode: 'dynamic', feedRate: 650, minPowerPct: 10, maxPowerPct: 90, passes: 1 }, layer.id)
+    const preset = await store.saveMaterialPreset({ material: 'MDF', description: '', operation: 'line', laserMode: 'dynamic', feedRate: 650, minPowerPct: 10, maxPowerPct: 90, passes: 1 }, layer.id)
     store.generatedGcode = 'M4 S0'
     store.gcodeDirty = false
     store.projectDirty = false
@@ -256,29 +264,29 @@ describe('disparo e persistência das camadas', () => {
   it('migra preferências antigas e persiste disparos independentes e materiais', async () => {
     vi.useFakeTimers()
     const { laserMode: _mode, ...oldLayer } = createLayer('line')
-    const getItem = vi.spyOn(localStorage, 'getItem').mockReturnValue(JSON.stringify({ machine: { laserMode: 'constant' }, layers: [oldLayer] }))
+    preferenceMemory.set('lasercnc.preferences.v2', JSON.stringify({ machine: { laserMode: 'constant' }, layers: [oldLayer] }))
     const setItem = vi.spyOn(localStorage, 'setItem')
     const store = useAppStore()
     expect(store.activeLayer.laserMode).toBe('constant')
     store.machine.laserMode = 'dynamic'
-    store.saveMaterialPreset({ material: 'MDF', description: '', operation: 'line', laserMode: 'constant', feedRate: 650, minPowerPct: 0, maxPowerPct: 90, passes: 1 }, store.activeLayer.id)
+    await store.saveMaterialPreset({ material: 'MDF', description: '', operation: 'line', laserMode: 'constant', feedRate: 650, minPowerPct: 0, maxPowerPct: 90, passes: 1 }, store.activeLayer.id)
     await nextTick()
     vi.advanceTimersByTime(250)
     const saved = setItem.mock.calls[setItem.mock.calls.length - 1]
     expect(saved[0]).toBe('lazentrix.preferences.v2')
     const preferences = JSON.parse(saved[1])
     expect(preferences.layers[0].laserMode).toBe('constant')
-    expect(preferences.presets[0].settings.laserMode).toBe('constant')
-    getItem.mockReturnValue(saved[1])
+    expect(JSON.parse(preferenceMemory.get('lazentrix.material-presets')!).presets[0].settings.laserMode).toBe('constant')
+    preferenceMemory.set(saved[0], saved[1])
     setActivePinia(createPinia())
     expect(useAppStore().activeLayer.laserMode).toBe('constant')
   })
 
-  it('aplica M3/M4 dos materiais e preserva o disparo ao aplicar materiais antigos', () => {
+  it('aplica M3/M4 dos materiais e preserva o disparo ao aplicar materiais antigos', async () => {
     const store = useAppStore()
     const first = store.addLayer('line'), second = store.addLayer('line')
     const draft = { material: 'MDF', description: '', operation: 'line' as const, laserMode: 'constant' as const, feedRate: 650, minPowerPct: 0, maxPowerPct: 90, passes: 1 }
-    const preset = store.saveMaterialPreset(draft, first.id)
+    const preset = await store.saveMaterialPreset(draft, first.id)
     store.applyMaterialToLayer(second.id, preset.id)
     expect([first.laserMode, second.laserMode]).toEqual(['constant', 'constant'])
     delete preset.settings.laserMode
@@ -286,10 +294,91 @@ describe('disparo e persistência das camadas', () => {
     store.applyMaterialToLayer(second.id, preset.id)
     store.synchronizeLinkedLayers()
     expect([first.laserMode, second.laserMode]).toEqual(['constant', 'dynamic'])
-    store.saveMaterialPreset({ ...draft, id: preset.id, laserMode: 'dynamic' }, first.id)
+    await store.saveMaterialPreset({ ...draft, id: preset.id, laserMode: 'dynamic' }, first.id)
     expect([first.laserMode, second.laserMode]).toEqual(['constant', 'dynamic'])
-    store.deleteMaterialPreset(preset.id)
+    await store.deleteMaterialPreset(preset.id)
     expect(second).toMatchObject({ laserMode: 'dynamic', materialPresetId: preset.id })
+  })
+})
+
+describe('persistência definitiva dos materiais', () => {
+  beforeEach(() => setActivePinia(createPinia()))
+  const draft = { material: 'MDF', description: '', operation: 'line' as const, laserMode: 'dynamic' as const, feedRate: 650, minPowerPct: 0, maxPowerPct: 90, passes: 1 }
+
+  it('preserva vínculos até terminar o carregamento e mantém o cadastro ao trocar mesas', async () => {
+    const first = useAppStore()
+    const layer = first.addLayer('line')
+    const preset = await first.saveMaterialPreset(draft, layer.id)
+    setActivePinia(createPinia())
+    const reopened = useAppStore()
+    reopened.layers = [{ ...createLayer('line'), id: 'linked', materialPresetId: preset.id }]
+    expect(reopened.materialLibraryStatus).toBe('loading')
+    expect(reopened.synchronizeLinkedLayers()).toBe(0)
+    expect(reopened.activeLayer.materialPresetId).toBe(preset.id)
+    expect(reopened.applyMaterialToLayer('linked', preset.id)).toBe(false)
+    await reopened.initializeMaterialLibrary()
+    expect(reopened.activeLayer.materialPresetId).toBe(preset.id)
+    reopened.createPlate()
+    reopened.switchPlate(reopened.plates[0].id)
+    expect(reopened.materialPresets.map(item => item.id)).toEqual([preset.id])
+  })
+
+  it('não muda a lista ou camada quando a gravação ou exclusão falha', async () => {
+    const store = useAppStore()
+    const layer = store.addLayer('line')
+    const preset = await store.saveMaterialPreset(draft, layer.id)
+    const original = preferenceMemory.get(MATERIAL_LIBRARY_KEY)
+    vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new Error('Gravação recusada') })
+    await expect(store.saveMaterialPreset({ ...draft, id: preset.id, material: 'Outro' }, layer.id)).rejects.toThrow('Gravação recusada')
+    expect(store.materialPresets[0].material).toBe('MDF')
+    expect(layer.materialPresetId).toBe(preset.id)
+    await expect(store.deleteMaterialPreset(preset.id)).rejects.toThrow('Gravação recusada')
+    expect(store.materialPresets).toHaveLength(1)
+    expect(preferenceMemory.get(MATERIAL_LIBRARY_KEY)).toBe(original)
+    expect(store.materialLibraryError).toBe('Gravação recusada')
+  })
+
+  it('recarrega uma revisão externa sem sobrescrevê-la e permite revisar e tentar novamente', async () => {
+    const store = useAppStore()
+    const layer = store.addLayer('line')
+    const preset = await store.saveMaterialPreset(draft, layer.id)
+    const external = JSON.parse(preferenceMemory.get(MATERIAL_LIBRARY_KEY)!)
+    external.revision++
+    external.presets[0].material = 'Outra instância'
+    preferenceMemory.set(MATERIAL_LIBRARY_KEY, JSON.stringify(external))
+    await expect(store.saveMaterialPreset({ ...draft, id: preset.id, material: 'Meu rascunho' }, layer.id)).rejects.toThrow(/Revise/)
+    expect(store.materialPresets[0].material).toBe('Outra instância')
+    expect(store.materialLibraryStatus).toBe('ready')
+    await store.saveMaterialPreset({ ...draft, id: preset.id, material: 'Meu rascunho revisado' }, layer.id)
+    expect(store.materialPresets[0].material).toBe('Meu rascunho revisado')
+  })
+
+  it('bloqueia alterações em biblioteca ilegível e conserva a fonte', async () => {
+    preferenceMemory.set(MATERIAL_LIBRARY_KEY, 'ilegível')
+    const store = useAppStore()
+    const layer = store.addLayer('line')
+    await store.initializeMaterialLibrary()
+    expect(store.materialLibraryStatus).toBe('error')
+    await expect(store.saveMaterialPreset(draft, layer.id)).rejects.toThrow()
+    expect(preferenceMemory.get(MATERIAL_LIBRARY_KEY)).toBe('ilegível')
+    expect(store.applyMaterialToLayer(layer.id, 'ausente')).toBe(false)
+  })
+
+  it('não copia materiais legados ao salvar preferências nem ressuscita um cadastro excluído', async () => {
+    const source = JSON.stringify({ presets: [{ id: 'old', material: 'MDF', operation: 'line', settings: { feedRate: 650 } }] })
+    preferenceMemory.set('lasercnc.preferences.v2', source)
+    const store = useAppStore()
+    await store.initializeMaterialLibrary()
+    await store.deleteMaterialPreset('old')
+    store.machine.widthMm++
+    await nextTick()
+    vi.advanceTimersByTime(250)
+    expect(JSON.parse(preferenceMemory.get('lazentrix.preferences.v2')!)).not.toHaveProperty('presets')
+    expect(preferenceMemory.get('lasercnc.preferences.v2')).toBe(source)
+    setActivePinia(createPinia())
+    const reopened = useAppStore()
+    await reopened.initializeMaterialLibrary()
+    expect(reopened.materialPresets).toEqual([])
   })
 })
 
@@ -343,6 +432,89 @@ describe('aprovação do G-code', () => {
     expect(store.machine).toMatchObject({ widthMm: 130, heightMm: 130, maxS: 1000 })
     expect(store.hasGcode).toBe(false)
     expect(store.workCoordinatesReady).toBe(false)
+  })
+})
+
+describe('escala da seleção', () => {
+  beforeEach(() => setActivePinia(createPinia()))
+
+  function selection() {
+    const store = useAppStore()
+    const leaf = (id: string, width: number): VectorDesignObject => ({ id, kind: 'vector', name: id, layerId: 'line', parentId: 'g',
+      x: 10, y: 20, widthMm: width, heightMm: width / 2, sourceWidthMm: 100, sourceHeightMm: 50,
+      rotation: 30, flipX: true, flipY: false, visible: true, locked: false, contours: [] })
+    store.addImportResult({ objects: [
+      { id: 'g', kind: 'group', name: 'Grupo', parentId: null, childIds: ['a', 'b'], visible: true, locked: false },
+      leaf('a', 40), leaf('b', 20),
+    ], suggestedLayers: [{ key: 'line', name: 'Corte', mode: 'line', color: '#000000' }], warnings: [] })
+    store.setSelection(['g', 'a'])
+    return store
+  }
+
+  it('inicia com o tamanho importado e aplica grupos sem repetir filhos nem mover centros', () => {
+    const store = selection(), history = store.history.length, revision = store.canvasRevision
+    expect(store.getObject('a')).toMatchObject({ importedWidthMm: 40, importedHeightMm: 20, sourceWidthMm: 100 })
+    store.gcodeDirty = false
+    store.scaleSelection(70)
+    expect(store.getObject('a')).toMatchObject({ widthMm: 28, heightMm: 14, x: 16, y: 23, rotation: 30, flipX: true })
+    expect(store.getObject('b')).toMatchObject({ widthMm: 14, heightMm: 7, x: 13, y: 21.5 })
+    expect(store.history).toHaveLength(history + 1)
+    expect(store.canvasRevision).toBe(revision + 1)
+    expect(store.gcodeDirty).toBe(true)
+    store.undo()
+    expect(store.getObject('a')).toMatchObject({ widthMm: 40, importedWidthMm: 40 })
+    store.redo()
+    expect(store.getObject('a')).toMatchObject({ widthMm: 28, importedWidthMm: 40 })
+    store.scaleSelection(130, 'x')
+    expect(store.getObject('a')).toMatchObject({ widthMm: 52, heightMm: 14 })
+    store.scaleSelection(100)
+    expect(store.getObject('a')).toMatchObject({ widthMm: 40, heightMm: 20, x: 10, y: 20 })
+    expect(store.getObject('b')).toMatchObject({ widthMm: 20, heightMm: 10, x: 10, y: 20 })
+  })
+
+  it.each([0, -1, 0.009, NaN, Infinity])('rejeita %s atomicamente e preserva o histórico', percent => {
+    const store = selection(), before = JSON.stringify(store.plates), history = store.history.length, revision = store.canvasRevision
+    expect(() => store.scaleSelection(percent)).toThrow()
+    expect(JSON.stringify(store.plates)).toBe(before)
+    expect(store.history).toHaveLength(history)
+    expect(store.canvasRevision).toBe(revision)
+  })
+
+  it('rejeita overflow de um dos objetos antes de modificar qualquer filho', () => {
+    const store = selection()
+    ;(store.getObject('b') as VectorDesignObject).importedWidthMm = Number.MAX_VALUE
+    const before = JSON.stringify(store.plates), history = store.history.length
+    expect(() => store.scaleSelection(200)).toThrow(/dimensões/)
+    expect(JSON.stringify(store.plates)).toBe(before)
+    expect(store.history).toHaveLength(history)
+  })
+
+  it.each(['leaf', 'group', 'layer', 'running'] as const)('respeita bloqueio: %s', block => {
+    const store = selection()
+    if (block === 'leaf') store.getObject('a')!.locked = true
+    if (block === 'group') store.getObject('g')!.locked = true
+    if (block === 'layer') store.layers.find(layer => layer.id === store.selectedObjects[0].layerId)!.visible = false
+    if (block === 'running') store.runningJob = { plateId: store.activePlateId } as NonNullable<typeof store.runningJob>
+    const before = JSON.stringify(store.plates), history = store.history.length
+    expect(store.canScaleSelection).toBe(false)
+    expect(() => store.scaleSelection(70)).toThrow()
+    expect(JSON.stringify(store.plates)).toBe(before)
+    expect(store.history).toHaveLength(history)
+  })
+
+  it('mantém referências ao duplicar uma mesa e copiar ou mover objetos', () => {
+    const store = selection(), source = store.activePlateId
+    store.scaleSelection(12.5)
+    const duplicate = store.duplicatePlate(source)!
+    expect(duplicate.objects.find(object => object.kind === 'vector')).toMatchObject({ importedWidthMm: 40, widthMm: 5 })
+    const destination = store.createPlate().id
+    store.transferObjects(destination, false, source, ['g'])
+    expect(store.selectedObjects[0]).toMatchObject({ importedWidthMm: 40, widthMm: 5 })
+    store.scaleSelection(100)
+    expect(store.selectedObjects[0]).toMatchObject({ widthMm: 40, heightMm: 20 })
+    const movedDestination = store.createPlate().id
+    store.transferObjects(movedDestination, true, source, ['g'])
+    expect(store.selectedObjects[0]).toMatchObject({ importedWidthMm: 40, widthMm: 5 })
   })
 })
 

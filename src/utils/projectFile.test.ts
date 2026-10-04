@@ -32,6 +32,40 @@ describe('disparo nos projetos', () => {
   })
 })
 
+describe('referência de escala dos projetos', () => {
+  function legacy() {
+    return parseProject({ version: 1, objects: [{ widthMm: 40, heightMm: 20, originalDataUrl: 'data:image/png;base64,x' }] }, DEFAULT_MACHINE_SETTINGS)
+  }
+
+  it('salva e reabre a referência sem redefinir 100% pelas dimensões atuais', () => {
+    const loaded = legacy(), object = loaded.plates[0].objects[0]
+    if (object.kind === 'group') throw new Error('Objeto esperado')
+    object.widthMm = 28; object.heightMm = 26
+    const saved = serializeProject(loaded.machine, loaded.plates, loaded.activePlateId)
+    expect(parseProject(saved, DEFAULT_MACHINE_SETTINGS).plates[0].objects[0]).toMatchObject({ widthMm: 28, heightMm: 26, importedWidthMm: 40, importedHeightMm: 20 })
+    expect(saved.version).toBe(3)
+  })
+
+  it.each([1, 2, 3])('usa o tamanho salvo como 100%% ao migrar V%s sem referência', version => {
+    const loaded = legacy(), object = loaded.plates[0].objects[0]
+    if (object.kind === 'group') throw new Error('Objeto esperado')
+    delete object.importedWidthMm; delete object.importedHeightMm
+    object.sourceWidthMm = 100; object.sourceHeightMm = 50
+    const project = version === 1
+      ? { version, objects: [{ widthMm: 40, heightMm: 20, originalDataUrl: 'data:image/png;base64,x' }] }
+      : version === 2 ? { version, machine: loaded.machine, layers: loaded.plates[0].layers, objects: [object] } : loaded
+    const migrated = parseProject(project, DEFAULT_MACHINE_SETTINGS)
+    expect(migrated.plates[0].objects[0]).toMatchObject({ importedWidthMm: 40, importedHeightMm: 20 })
+    expect(serializeProject(migrated.machine, migrated.plates, migrated.activePlateId).plates[0].objects[0]).toHaveProperty('importedWidthMm', 40)
+  })
+
+  it.each([0, -1, null, '40', Infinity, NaN])('rejeita referência inválida: %s', value => {
+    const loaded = legacy()
+    Object.assign(loaded.plates[0].objects[0], { importedWidthMm: value })
+    expect(() => parseProject(loaded, DEFAULT_MACHINE_SETTINGS)).toThrow(/importação/)
+  })
+})
+
 describe('projeto com várias mesas', () => {
   function project() {
     return serializeProject(DEFAULT_MACHINE_SETTINGS, ['a', 'b'].map(id => ({ id, name: `Mesa ${id}`, material: defaultMaterial(DEFAULT_MACHINE_SETTINGS), layers: [createLayer()], objects: [] })), 'b')

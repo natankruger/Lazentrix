@@ -204,7 +204,7 @@ async function refreshPorts() {
   if (!store.runningJob && !ports.value.includes(store.machine.port) && ports.value.length) store.machine.port = ports.value[0]
 }
 
-onMounted(refreshPorts)
+onMounted(() => { void store.initializeMaterialLibrary(); void refreshPorts() })
 
 watch(() => [store.machine.widthMm, store.machine.heightMm, store.machine.originAlignment], () => { store.workCoordinatesReady = false })
 </script>

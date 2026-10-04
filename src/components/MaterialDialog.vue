@@ -1,13 +1,13 @@
 <template>
   <Teleport to="body">
-    <div class="material-overlay" @mousedown.self="$emit('close')">
-      <form class="material-dialog" role="dialog" aria-modal="true" aria-labelledby="material-title" novalidate @submit.prevent="save">
+    <div class="material-overlay" @mousedown.self="!busy && $emit('close')">
+      <form class="material-dialog" role="dialog" aria-modal="true" aria-labelledby="material-title" :aria-busy="busy" novalidate @submit.prevent="save">
         <header>
           <div><h2 id="material-title">{{ preset ? 'Editar material' : 'Novo material' }}</h2><span>{{ modeLabel }} · disponível somente para este tipo de impressão</span></div>
-          <button type="button" title="Fechar" @click="$emit('close')">×</button>
+          <button type="button" title="Fechar" :disabled="busy" @click="$emit('close')">×</button>
         </header>
 
-        <main>
+        <fieldset :disabled="busy">
           <label>Nome <input ref="nameInput" v-model.trim="draft.material" maxlength="80" required /></label>
           <label class="description">Descrição <textarea v-model="draft.description" maxlength="500" rows="4" placeholder="Ex.: compensado de 3 mm, foco na superfície…" /></label>
           <label>Disparo do laser <select v-model="draft.laserMode" aria-describedby="material-laser-description"><option v-for="(laser, mode) in LASER_MODES" :key="mode" :value="mode">{{ laser.label }}</option></select></label>
@@ -29,11 +29,11 @@
             <span>Excluir este material? As camadas manterão os valores atuais como “Personalizado”.</span>
             <div><button type="button" @click="confirmDelete = false">Cancelar</button><button type="button" class="danger" @click="remove">Confirmar exclusão</button></div>
           </div>
-        </main>
+        </fieldset>
 
         <footer>
-          <button v-if="preset && !confirmDelete" type="button" class="danger-link" @click="confirmDelete = true">Excluir material</button><span v-else />
-          <div><button type="button" @click="$emit('close')">Cancelar</button><button type="submit" class="primary">{{ preset ? 'Salvar alterações' : 'Criar e aplicar' }}</button></div>
+          <button v-if="preset && !confirmDelete" type="button" class="danger-link" :disabled="busy || store.materialLibraryStatus !== 'ready'" @click="confirmDelete = true">Excluir material</button><span v-else />
+          <div><button type="button" :disabled="busy" @click="$emit('close')">Cancelar</button><button type="submit" class="primary" :disabled="busy || store.materialLibraryStatus !== 'ready'">{{ busy ? 'Salvando…' : preset ? 'Salvar alterações' : 'Criar e aplicar' }}</button></div>
         </footer>
       </form>
     </div>
@@ -53,6 +53,7 @@ const sourcePlateId = store.activePlateId, sourceRuntime = store.activeRuntime
 const nameInput = ref<HTMLInputElement>()
 const errors = ref<string[]>([])
 const confirmDelete = ref(false)
+const busy = ref(false)
 const draft = reactive<MaterialPresetDraft>({
   id: props.preset?.id,
   material: props.preset?.material ?? '',
@@ -66,22 +67,28 @@ const draft = reactive<MaterialPresetDraft>({
 })
 const modeLabel = computed(() => LAYER_OPERATIONS[draft.operation].label)
 
-function save() {
+async function save() {
+  if (busy.value || store.materialLibraryStatus !== 'ready') return
   errors.value = validateMaterialPresetDraft(draft)
   if (errors.value.length) return
+  busy.value = true
   try {
     if (store.activePlateId !== sourcePlateId || store.activeRuntime !== sourceRuntime) throw new Error('A mesa mudou. Abra o material novamente.')
     const created = !draft.id
-    const saved = store.saveMaterialPreset(draft, props.layer.id)
+    const saved = await store.saveMaterialPreset(draft, props.layer.id)
     emit('saved', saved, created)
   } catch (error) {
     errors.value = [error instanceof Error ? error.message : String(error)]
-  }
+  } finally { busy.value = false }
 }
 
-function remove() {
-  if (!props.preset || !store.deleteMaterialPreset(props.preset.id)) return
-  emit('deleted', props.preset.id)
+async function remove() {
+  if (!props.preset || busy.value || store.materialLibraryStatus !== 'ready') return
+  busy.value = true
+  try {
+    if (await store.deleteMaterialPreset(props.preset.id)) emit('deleted', props.preset.id)
+  } catch (error) { errors.value = [error instanceof Error ? error.message : String(error)] }
+  finally { busy.value = false }
 }
 
 onMounted(() => nextTick(() => nameInput.value?.focus()))
@@ -92,7 +99,7 @@ onMounted(() => nextTick(() => nameInput.value?.focus()))
 .material-dialog { width: min(540px, 96vw); max-height: 94vh; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; overflow: hidden; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); color: var(--text); box-shadow: 0 18px 55px #0006; }
 header, footer { min-height: 60px; padding: 11px 14px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }header { border-bottom: 1px solid var(--border); }footer { border-top: 1px solid var(--border); }
 header > div { display: grid; gap: 3px; }h2 { margin: 0; color: var(--text-strong); font-size: 17px; }header span { color: var(--muted); font-size: 12px; }header > button { width: 32px; font-size: 20px; }
-main { overflow-y: auto; padding: 14px; }label { min-height: 44px; display: grid; grid-template-columns: 130px minmax(0, 1fr); align-items: center; gap: 10px; font-size: 12px; }.description { align-items: start; padding-top: 7px; }
+fieldset { overflow-y: auto; padding: 14px; margin: 0; border: 0; min-width: 0; }label { min-height: 44px; display: grid; grid-template-columns: 130px minmax(0, 1fr); align-items: center; gap: 10px; font-size: 12px; }.description { align-items: start; padding-top: 7px; }
 input, textarea, select, button { min-height: 32px; min-width: 0; border: 1px solid var(--border); border-radius: 4px; background: var(--surface); color: var(--text); font: inherit; font-size: 12px; padding: 5px 8px; }textarea { width: 100%; resize: vertical; line-height: 1.4; }button { cursor: pointer; }button:hover { border-color: var(--accent); color: var(--accent); }
 .laser-description { margin: 0 0 8px; color: var(--muted); font-size: 12px; line-height: 1.5; }
 .unit { display: flex; align-items: center; }.unit input { flex: 1; }.unit i { padding-left: 7px; color: var(--muted); font-style: normal; }.equivalent { margin: -3px 0 4px 140px; color: var(--muted); font-size: 12px; }
