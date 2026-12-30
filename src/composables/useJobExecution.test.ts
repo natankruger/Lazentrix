@@ -18,7 +18,7 @@ function preparedStore() {
   return store
 }
 beforeEach(() => { setActivePinia(createPinia()); vi.stubGlobal('localStorage', { getItem: () => null, setItem: vi.fn() }) })
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
 describe('execução independente da aba aberta', () => {
   it('reserva durante homing, bloqueia a origem e envia o snapshot após editar outra mesa', async () => {
@@ -47,6 +47,28 @@ describe('execução independente da aba aberta', () => {
     expect(store.runningJob).toBeNull(); expect(store.canEditActivePlate).toBe(true)
   })
 
+  it('mede somente após o homing e aguarda o término físico informado pela serial', async () => {
+    const store = preparedStore()
+    const { id, name } = store.activePlate
+    const home = deferred(), stream = deferred()
+    let now = 1_000
+    vi.spyOn(performance, 'now').mockImplementation(() => now)
+    const serial = { homeAll: () => home.promise, streamGcode: vi.fn(() => stream.promise) }
+
+    const pending = useJobExecution(store, serial).execute('job', id, store.activeRuntime.revision)
+    now += 20_000
+    expect(serial.streamGcode).not.toHaveBeenCalled()
+    home.resolve()
+    await Promise.resolve()
+    expect(serial.streamGcode).toHaveBeenCalledOnce()
+
+    store.createPlate()
+    now += 65 * 60_000
+    expect(store.runningJob?.plateId).toBe(id)
+    stream.resolve()
+    await expect(pending).resolves.toEqual({ plateName: name, elapsedMinutes: 65 })
+  })
+
   it.each(['home', 'stream'])('libera a reserva após falha em %s', async step => {
     const store = preparedStore()
     const serial = { homeAll: vi.fn(async () => { if (step === 'home') throw new Error('falha homing') }), streamGcode: vi.fn(async () => { throw new Error('falha envio') }) }
@@ -70,7 +92,7 @@ describe('execução independente da aba aberta', () => {
     const store = preparedStore(), serial = { homeAll: vi.fn(async () => {}), streamGcode: vi.fn(async (_gcode: string) => {}) }
     const execution = useJobExecution(store, serial)
     await expect(execution.execute('job', store.activePlateId, store.activeRuntime.revision - 1)).rejects.toThrow(/mudou/)
-    await execution.execute('frame', store.activePlateId, store.activeRuntime.revision)
+    await expect(execution.execute('frame', store.activePlateId, store.activeRuntime.revision)).resolves.toBeNull()
     expect(serial.streamGcode.mock.calls[0][0]).toContain('X10.000 Y20.000')
     expect(serial.streamGcode.mock.calls[0][0]).not.toContain('M3')
   })

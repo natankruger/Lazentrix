@@ -8,6 +8,17 @@ export interface CutOutlineBitmap {
   data: Uint8ClampedArray
 }
 
+export type CustomCutShape = 'rectangle' | 'square' | 'ellipse' | 'circle' | 'triangle'
+
+export interface CustomCutBounds {
+  x: number
+  y: number
+  widthMm: number
+  heightMm: number
+}
+
+export const MIN_CUSTOM_CUT_SIZE_MM = 0.001
+
 interface Rgb { r: number; g: number; b: number }
 interface Edge { startX: number; startY: number; endX: number; endY: number; direction: number; used: boolean }
 
@@ -343,6 +354,68 @@ function normalizeContours(contours: VectorContour[]): CutOutlineResult {
   }
 }
 
+function closedCutContour(points: VectorPoint[]): VectorContour {
+  return { points, closed: true, fill: null, stroke: '#dc2626', fillRule: 'nonzero' }
+}
+
+function rectangleContour(left: number, top: number, right: number, bottom: number): VectorContour {
+  return closedCutContour([
+    { x: left, y: top }, { x: right, y: top }, { x: right, y: bottom }, { x: left, y: bottom },
+  ])
+}
+
+function ellipseContour(centerX: number, centerY: number, radiusX: number, radiusY: number): VectorContour {
+  const radius = Math.max(radiusX, radiusY)
+  const segments = Math.min(720, Math.max(32, 4 * Math.ceil((2 * Math.PI * radius / .5) / 4)))
+  return closedCutContour(Array.from({ length: segments }, (_, index) => {
+    const angle = index * Math.PI * 2 / segments
+    return { x: centerX + Math.cos(angle) * radiusX, y: centerY + Math.sin(angle) * radiusY }
+  }))
+}
+
+export function hasEqualCutDimensions(shape: CustomCutShape): boolean {
+  return shape === 'square' || shape === 'circle'
+}
+
+export function customCutBoundsFromDrag(shape: CustomCutShape, start: VectorPoint, end: VectorPoint): CustomCutBounds {
+  const dx = end.x - start.x
+  const dy = end.y - start.y
+  // Match the precision of the generated G-code for pointer-sized dimensions.
+  let widthMm = Math.round(Math.abs(dx) * 1000) / 1000
+  let heightMm = Math.round(Math.abs(dy) * 1000) / 1000
+  if (hasEqualCutDimensions(shape)) widthMm = heightMm = Math.max(widthMm, heightMm)
+  return { x: dx < 0 ? start.x - widthMm : start.x, y: dy < 0 ? start.y - heightMm : start.y, widthMm, heightMm }
+}
+
+export function isValidCustomCutBounds(shape: CustomCutShape, bounds: CustomCutBounds): boolean {
+  const { x, y, widthMm, heightMm } = bounds
+  return [x, y, x + widthMm, y + heightMm].every(Number.isFinite)
+    && widthMm >= MIN_CUSTOM_CUT_SIZE_MM && heightMm >= MIN_CUSTOM_CUT_SIZE_MM
+    && (!hasEqualCutDimensions(shape) || widthMm === heightMm)
+}
+
+export function generateCustomCutOutline(shape: CustomCutShape, bounds: CustomCutBounds): CutOutlineResult | null {
+  if (!isValidCustomCutBounds(shape, bounds)) return null
+  const { x, y, widthMm, heightMm } = bounds
+  const halfWidth = widthMm / 2
+  const halfHeight = heightMm / 2
+  let contour: VectorContour
+  switch (shape) {
+    case 'ellipse':
+    case 'circle':
+      contour = ellipseContour(halfWidth, halfHeight, halfWidth, halfHeight)
+      break
+    case 'triangle':
+      contour = closedCutContour([{ x: halfWidth, y: 0 }, { x: widthMm, y: heightMm }, { x: 0, y: heightMm }])
+      break
+    case 'rectangle':
+    case 'square':
+      contour = rectangleContour(0, 0, widthMm, heightMm)
+      break
+  }
+  return { contours: [contour], widthMm, heightMm, centerXmm: x + halfWidth, centerYmm: y + halfHeight }
+}
+
 function circleContour(mask: Uint8Array, width: number, height: number, mmPerPixelX: number, mmPerPixelY: number, spacingMm: number): VectorContour[] {
   const bounds = maskBounds(mask, width, height)
   const centerX = (bounds.minX + bounds.maxX) * mmPerPixelX / 2
@@ -356,11 +429,7 @@ function circleContour(mask: Uint8Array, width: number, height: number, mmPerPix
     ]) radius = Math.max(radius, Math.hypot(point.x - centerX, point.y - centerY))
   }
   radius += spacingMm
-  const segments = Math.min(720, Math.max(32, 4 * Math.ceil((2 * Math.PI * radius / .5) / 4)))
-  return [{ points: Array.from({ length: segments }, (_, index) => {
-    const angle = index * Math.PI * 2 / segments
-    return { x: centerX + Math.cos(angle) * radius, y: centerY + Math.sin(angle) * radius }
-  }), closed: true, fill: null, stroke: '#dc2626', fillRule: 'nonzero' }]
+  return [ellipseContour(centerX, centerY, radius, radius)]
 }
 
 function squareContour(mask: Uint8Array, width: number, height: number, mmPerPixelX: number, mmPerPixelY: number, spacingMm: number): VectorContour[] {
@@ -372,10 +441,7 @@ function squareContour(mask: Uint8Array, width: number, height: number, mmPerPix
   const centerX = (minX + maxX) / 2
   const centerY = (minY + maxY) / 2
   const half = (Math.max(maxX - minX, maxY - minY) + spacingMm * 2) / 2
-  return [{ points: [
-    { x: centerX - half, y: centerY - half }, { x: centerX + half, y: centerY - half },
-    { x: centerX + half, y: centerY + half }, { x: centerX - half, y: centerY + half },
-  ], closed: true, fill: null, stroke: '#dc2626', fillRule: 'nonzero' }]
+  return [rectangleContour(centerX - half, centerY - half, centerX + half, centerY + half)]
 }
 
 function cleanMask(mask: Uint8Array, width: number, height: number, mmPerPixelX: number, mmPerPixelY: number, spacingMm: number): Uint8Array {

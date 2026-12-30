@@ -25,7 +25,9 @@ export function useJobExecution(store: ReturnType<typeof useAppStore>, serial: S
     try {
       await serial.homeAll()
       if (!store.isConnected) throw new Error('A conexão foi encerrada durante o homing.')
+      const started = performance.now()
       await serial.streamGcode(job.gcode)
+      return kind === 'job' ? { plateName: job.plateName, elapsedMinutes: (performance.now() - started) / 60_000 } : null
     } finally {
       if (store.runningJob?.id === job.id) store.runningJob = null
     }

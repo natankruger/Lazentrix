@@ -77,6 +77,7 @@ import { useSerial } from '@/composables/useSerial'
 import { compilePlateForStore } from '@/utils/jobCompiler'
 import { useJobExecution } from '@/composables/useJobExecution'
 import { controllerExecutionBlockReason } from '@/utils/controllerProfile'
+import { formatGcodeEstimate, formatJobTime } from '@/utils/gcodeAnalysis'
 import type { RasterDesignObject } from '@/types'
 
 const store = useAppStore()
@@ -125,15 +126,23 @@ async function executeJob(kind: 'job' | 'frame') {
   try {
     const plateId = store.activePlateId, revision = store.activeRuntime.revision
     if (!store.hasGcode || !store.gcodeStats) throw new Error('Valide ou pré-visualize a mesa antes de iniciar.')
-    const stats = store.gcodeStats
+    const estimate = kind === 'job' ? store.gcodeEstimate : null
+    const estimateText = estimate ? formatGcodeEstimate(estimate) : ''
+    const description = kind === 'frame' ? 'Executar o contorno com laser desligado'
+      : `${store.gcodeStats.lineCount.toLocaleString('pt-BR')} linhas · ${estimateText}`
     const confirmed = await confirmDialog({
       title: kind === 'frame' ? 'Executar frame' : 'Iniciar impressão',
-      message: `${store.activePlate.name}: ${kind === 'frame' ? 'executar o contorno com laser desligado' : `${stats.lineCount.toLocaleString('pt-BR')} linhas, estimativa de ${stats.estimatedTimeMin.toFixed(1)} min`}?\n\nA máquina fará homing antes de iniciar. Confirme o posicionamento do material.`,
+      message: `${store.activePlate.name} · ${description}\n\nA máquina fará homing antes de iniciar. Confirme o posicionamento do material.`,
       confirmLabel: kind === 'frame' ? 'Executar frame' : 'Iniciar impressão',
     })
     if (!confirmed) return
     paused.value = false
-    await jobExecution.execute(kind, plateId, revision)
+    const result = await jobExecution.execute(kind, plateId, revision)
+    if (result) {
+      const message = `${result.plateName} · Tempo real após homing ${formatJobTime(result.elapsedMinutes)} (inclui pausas) · ${estimateText}`
+      store.addConsoleMessage('success', message)
+      store.addImportMessage('success', message)
+    }
   } catch (error) { store.addImportMessage('error', String(error instanceof Error ? error.message : error)) }
 }
 function startJob() { return executeJob('job') }

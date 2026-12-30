@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { createLayer, defaultMaterial, useAppStore } from '@/stores/appStore'
 import { DEFAULT_MACHINE_SETTINGS, type Plate, type RasterDesignObject, type VectorDesignObject } from '@/types'
+import { parseControllerProfile } from './controllerProfile'
 import { compilePlate, compilePlateForStore } from './jobCompiler'
 
 function plate(): Plate {
@@ -46,6 +47,38 @@ describe('compilação por mesa', () => {
     expect(store.plateRuntimes[first].generatedGcode).toBe(result.gcode)
     store.machine.maxS = 900
     expect(store.plateRuntimes[first].gcodeDirty).toBe(true)
+  })
+
+  it('atualiza a estimativa na conexão e reconexão sem recompilar a mesa', async () => {
+    const store = useAppStore()
+    store.replacePlates([plate()])
+    const { gcode, stats } = await compilePlateForStore(store)
+    const revision = store.activeRuntime.revision
+    const theoretical = { minutes: stats.estimatedTimeMin, source: 'theoretical' }
+    expect(store.gcodeEstimate).toEqual(theoretical)
+
+    const settings = '$22=1\n$23=0\n$30=1000\n$130=200\n$131=200'
+    store.controllerProfile = parseControllerProfile('GRBL', settings)
+    store.isConnected = true
+    expect(store.gcodeEstimate).toEqual(theoretical)
+
+    store.controllerProfile = parseControllerProfile('GRBL', `${settings}\n$11=0.010\n$32=1\n$110=600\n$111=600\n$120=50\n$121=50`)
+    expect(store.gcodeEstimate?.source).toBe('grbl')
+    const connected = store.gcodeEstimate!.minutes
+    expect(connected).toBeGreaterThan(stats.estimatedTimeMin)
+
+    store.isConnected = false
+    store.controllerProfile = null
+    expect(store.gcodeEstimate).toEqual(theoretical)
+    store.controllerProfile = parseControllerProfile('GRBL', `${settings}\n$11=0.010\n$32=1\n$110=300\n$111=300\n$120=50\n$121=50`)
+    store.isConnected = true
+    expect(store.gcodeEstimate!.minutes).toBeGreaterThan(connected)
+    expect(store.generatedGcode).toBe(gcode)
+    expect(store.activeRuntime.revision).toBe(revision)
+    expect(store.hasGcode).toBe(true)
+
+    store.updateObject('v', { x: 15 })
+    expect(store.gcodeEstimate).toBeNull()
   })
 
   it('processa uma cópia independente do raster durante operações assíncronas', async () => {

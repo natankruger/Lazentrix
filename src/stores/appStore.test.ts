@@ -3,6 +3,8 @@ import { nextTick } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import type { CutOutlineResult, RasterDesignObject, VectorDesignObject } from '@/types'
 import { createLayer, toCanvasCoords, toMachineCoords, useAppStore, validateMaterialPresetDraft } from './appStore'
+import { generateCustomCutOutline } from '@/utils/cutOutline'
+import { objectCanvasPoints } from '@/utils/designGeometry'
 import { MATERIAL_LIBRARY_KEY } from '@/utils/materialLibrary'
 
 const preferenceMemory = new Map<string, string>()
@@ -121,6 +123,35 @@ describe('atribuição de camada', () => {
     expect(store.getObject('raster')).toMatchObject({ visible: true })
     store.redo()
     expect(store.getObject(vector.id)).toMatchObject({ name: 'Arte — corte destacado' })
+  })
+
+  it('posiciona a prévia personalizada fora do centro de uma imagem girada e espelhada', () => {
+    const store = useAppStore()
+    const imageLayer = { ...createLayer('image'), id: 'image' }
+    store.layers = [imageLayer]
+    const raster = {
+      id: 'raster', kind: 'raster', name: 'Arte', layerId: 'image', parentId: null,
+      x: 10, y: 20, widthMm: 30, heightMm: 20, sourceWidthMm: 30, sourceHeightMm: 20,
+      rotation: 90, flipX: true, flipY: true, visible: true, locked: false,
+    } as RasterDesignObject
+    store.designObjects = [raster]
+    store.resetHistory()
+
+    const result = generateCustomCutOutline('triangle', { x: -2, y: 3, widthMm: 14, heightMm: 12 })
+    const vector = store.applyCutOutline(raster.id, result!)
+
+    expect(vector).toMatchObject({ widthMm: 14, heightMm: 12, rotation: 90, flipX: false, flipY: false })
+    expect(objectCanvasPoints(vector)).toEqual([
+      { x: expect.closeTo(32), y: expect.closeTo(20) },
+      { x: expect.closeTo(20), y: expect.closeTo(27) },
+      { x: expect.closeTo(20), y: expect.closeTo(13) },
+    ])
+    expect(store.layers.find(layer => layer.id === vector.layerId)).toMatchObject({ name: 'Corte destacado', mode: 'line' })
+    expect(store.getObject(raster.id)).toMatchObject({ visible: true, flipX: true, flipY: true })
+
+    store.undo()
+    expect(store.getObject(vector.id)).toBeUndefined()
+    expect(store.getObject(raster.id)).toMatchObject({ visible: true })
   })
 
   it('mantém o vetor e remove o vínculo quando a referência é excluída explicitamente', () => {

@@ -11,7 +11,7 @@ use serde::Serialize;
 use serial::{SerialManager, SharedSerial};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::Window;
 
 #[tauri::command]
@@ -32,6 +32,21 @@ struct ConnectionHandshake {
     startup_messages: Vec<String>,
     identity: String,
     settings: String,
+    serial_overhead_seconds: f64,
+}
+
+fn timed_handshake_query(
+    state: &SharedSerial,
+    command: &str,
+    baud: u32,
+) -> Result<(String, f64), String> {
+    let start = Instant::now();
+    let response = serial::send_and_wait(state, command)?;
+    let elapsed = start.elapsed().as_secs_f64();
+    // The request ends in LF and send_and_wait trims the last CRLF from the response.
+    let wire_bytes = command.len() + 1 + response.len() + 2;
+    let wire_seconds = wire_bytes as f64 * 10.0 / f64::from(baud);
+    Ok((response, (elapsed - wire_seconds).max(0.0)))
 }
 
 #[tauri::command]
@@ -43,13 +58,14 @@ fn connect_serial(
     serial::open_port(&state, &port, baud)?;
     let handshake = (|| {
         let startup_messages = serial::drain_startup(&state, Duration::from_secs(2))?;
-        let identity = serial::send_and_wait(&state, "$I")?;
-        let settings = serial::send_and_wait(&state, "$$")?;
+        let (identity, identity_overhead) = timed_handshake_query(&state, "$I", baud)?;
+        let (settings, settings_overhead) = timed_handshake_query(&state, "$$", baud)?;
         Ok::<ConnectionHandshake, String>(ConnectionHandshake {
             message: format!("Connected to {} at {} baud", port, baud),
             startup_messages,
             identity,
             settings,
+            serial_overhead_seconds: identity_overhead.min(settings_overhead),
         })
     })();
     if handshake.is_err() {

@@ -9,6 +9,7 @@ interface ConnectionHandshake {
   startupMessages: string[]
   identity: string
   settings: string
+  serialOverheadSeconds?: number
 }
 
 export function useSerial() {
@@ -19,8 +20,10 @@ export function useSerial() {
       store.addConsoleMessage('info', `Connecting to ${port} @ ${baud}...`)
       const handshake = await invoke<ConnectionHandshake>('connect_serial', { port, baud })
       const profile = parseControllerProfile(handshake.identity, handshake.settings)
-      store.isConnected = true
+      const overheadSeconds = handshake.serialOverheadSeconds ?? 0
+      profile.serialTiming = { baud, overheadSeconds: Number.isFinite(overheadSeconds) ? Math.max(0, overheadSeconds) : 0 }
       store.controllerProfile = profile
+      store.isConnected = true
       store.workCoordinatesReady = false
       store.addConsoleMessage('success', handshake.message)
       handshake.startupMessages.forEach(line => store.addConsoleMessage(/^alarm:/i.test(line) ? 'warning' : 'info', `< [STARTUP] ${line}`))

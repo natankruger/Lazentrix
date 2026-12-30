@@ -199,6 +199,17 @@ export interface ControllerProfile {
   maxS: number
   widthMm: number
   heightMm: number
+  motion?: GrblMotionSettings
+  serialTiming?: { baud: number; overheadSeconds: number }
+}
+
+export interface GrblMotionSettings {
+  maxRateX: number
+  maxRateY: number
+  accelerationX: number
+  accelerationY: number
+  junctionDeviationMm: number
+  laserModeEnabled: boolean
 }
 
 export const DEFAULT_MACHINE_SETTINGS: MachineSettings = {

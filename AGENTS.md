@@ -38,6 +38,11 @@
 - Keep comments sparse and high-signal.
 - Prefer concise implementation notes; expand only on request.
 
+## Executável Windows
+
+- Após cada build de release do Tauri solicitado para gerar o executável, copie o binário recém-compilado para `Lazentrix.exe` na raiz do projeto, substituindo a cópia anterior.
+- Confira se o executável da raiz é idêntico ao binário do build e entregue o caminho da raiz.
+
 ## Plan mode
 
 - No plano marcar todos os arquivos que devem ser alterados, criados ou apagados.

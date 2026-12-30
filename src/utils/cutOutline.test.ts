@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { createCutOutlineMask, fillMaskHoles, generateCutOutline, type CutOutlineBitmap } from './cutOutline'
+import {
+  createCutOutlineMask,
+  customCutBoundsFromDrag,
+  fillMaskHoles,
+  generateCustomCutOutline,
+  generateCutOutline,
+  type CutOutlineBitmap,
+} from './cutOutline'
 
 function bitmap(width: number, height: number): CutOutlineBitmap {
   return { width, height, data: new Uint8ClampedArray(width * height * 4).fill(255) }
@@ -95,5 +102,48 @@ describe('corte destacado por pixels', () => {
     expect(circle.heightMm).toBeGreaterThan(5)
     expect(circle.centerXmm).toBeCloseTo(2.5)
     expect(circle.centerYmm).toBeCloseTo(3.5)
+  })
+})
+
+describe('corte destacado personalizado', () => {
+  it.each([
+    ['rectangle', 12.5, 24, 4],
+    ['square', 12.5, 12.5, 4],
+    ['ellipse', 12.5, 24, 152],
+    ['circle', 12.5, 12.5, 80],
+    ['triangle', 12.5, 24, 3],
+  ] as const)('gera %s como caminho fechado na caixa em mm', (shape, widthMm, heightMm, pointCount) => {
+    const result = generateCustomCutOutline(shape, { x: -3.25, y: 7, widthMm, heightMm })
+    expect(result).toMatchObject({
+      widthMm, heightMm, centerXmm: -3.25 + widthMm / 2, centerYmm: 7 + heightMm / 2,
+      contours: [{ closed: true, fill: null, stroke: '#dc2626' }],
+    })
+
+    const points = result!.contours[0].points
+    expect(points).toHaveLength(pointCount)
+    expect(Math.min(...points.map(point => point.x))).toBeCloseTo(0)
+    expect(Math.min(...points.map(point => point.y))).toBeCloseTo(0)
+    expect(Math.max(...points.map(point => point.x))).toBeCloseTo(widthMm)
+    expect(Math.max(...points.map(point => point.y))).toBeCloseTo(heightMm)
+    expect(points[0]).not.toEqual(points[points.length - 1])
+  })
+
+  it.each([
+    [{ x: 15, y: 18 }, 10, 10],
+    [{ x: 5, y: 18 }, 5, 10],
+    [{ x: 15, y: 2 }, 10, 2],
+    [{ x: 5, y: 2 }, 5, 2],
+  ] as const)('calcula a caixa em qualquer direção', (end, x, y) => {
+    expect(customCutBoundsFromDrag('rectangle', { x: 10, y: 10 }, end)).toEqual({ x, y, widthMm: 5, heightMm: 8 })
+  })
+
+  it.each(['square', 'circle'] as const)('mantém as dimensões iguais ao arrastar %s', shape => {
+    const bounds = customCutBoundsFromDrag(shape, { x: 6, y: 12 }, { x: 2, y: 6 })
+    expect(bounds).toEqual({ x: 0, y: 6, widthMm: 6, heightMm: 6 })
+    expect(generateCustomCutOutline(shape, { ...bounds, heightMm: 4 })).toBeNull()
+  })
+
+  it.each([{ widthMm: 0 }, { heightMm: 0.0005 }, { widthMm: Infinity }, { x: NaN }])('rejeita caixa inválida %o', invalid => {
+    expect(generateCustomCutOutline('rectangle', { x: 0, y: 0, widthMm: 10, heightMm: 20, ...invalid })).toBeNull()
   })
 })

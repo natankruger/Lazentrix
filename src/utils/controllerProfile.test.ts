@@ -10,11 +10,26 @@ const machine: MachineSettings = {
   widthMm: 130, heightMm: 130, originAlignment: 'esquerda', port: 'COM3', baud: 115200,
   travelSpeed: 3000, laserMode: 'dynamic', maxS: 1000, bidirectional: true, invertImage: false,
 }
+const requiredSettings = '$22=1\n$23=7\n$30=1000\n$130=130.000\n$131=130.000'
+const movementSettings = '$11=0.010\r\n$32=1\r\n$110=2400.000\r\n$111=1800.000\r\n$120=150.000\r\n$121=70.000'
 
 describe('perfil da controladora', () => {
   it('extrai as configurações necessárias do GRBL', () => {
-    const parsed = parseControllerProfile('[OPT:VMZHI,199,511]\nok', '$22=1\n$23=7\n$30=1000\n$130=130.000\n$131=130.000\nok')
+    const parsed = parseControllerProfile('[OPT:VMZHI,199,511]\nok', `${requiredSettings}\nok`)
     expect(parsed).toMatchObject({ homingEnabled: true, homingDirectionMask: 7, maxS: 1000, widthMm: 130, heightMm: 130 })
+  })
+
+  it('lê limites, acelerações, junção e modo laser mesmo com CRLF', () => {
+    const parsed = parseControllerProfile('GRBL', `${requiredSettings}\n${movementSettings}\r\nok`)
+    expect(parsed.motion).toEqual({ maxRateX: 2400, maxRateY: 1800, accelerationX: 150, accelerationY: 70, junctionDeviationMm: 0.01, laserModeEnabled: true })
+    const stationaryJunctions = movementSettings.replace('$11=0.010', '$11=0').replace('$32=1', '$32=0')
+    expect(parseControllerProfile('GRBL', `${requiredSettings}\n${stationaryJunctions}`).motion).toMatchObject({ junctionDeviationMm: 0, laserModeEnabled: false })
+  })
+
+  it.each(['', movementSettings.replace('$110=2400.000', '$110=0'), movementSettings.replace('$121=70.000', '$121=70x')])('preserva a conexão com dados de movimento incompletos ou inválidos', settings => {
+    const parsed = parseControllerProfile('GRBL', `${requiredSettings}\n${settings}`)
+    expect(parsed.motion).toBeUndefined()
+    expect(controllerExecutionBlockReason(parsed, machine)).toBeNull()
   })
 
   it('rejeita um handshake incompleto', () => {

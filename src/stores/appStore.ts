@@ -28,6 +28,8 @@ import { getObjectBounds, isLayerCompatible, transformLocalPoint } from '@/utils
 import { isLaserMode } from '@/utils/laserMode'
 import { initializeImportedSize, scaledObjectGeometry, type ScaleAxis } from '@/utils/objectScale'
 import { createMaterialLibraryClient, emptyMaterialLibrary, MaterialLibraryError, type MaterialLibraryResult } from '@/utils/materialLibrary'
+import { workPositionAtHome } from '@/utils/controllerProfile'
+import { analyzeGcode, type GcodeEstimate } from '@/utils/gcodeAnalysis'
 
 export interface Point2D { x: number; y: number }
 
@@ -336,6 +338,19 @@ export const useAppStore = defineStore('app', () => {
   const canvasObjects = designObjects
   const hasImage = computed(() => designObjects.value.some(object => object.kind !== 'group'))
   const hasGcode = computed(() => generatedGcode.value.length > 0 && !gcodeDirty.value)
+  const gcodeEstimate = computed<GcodeEstimate | null>(() => {
+    const stats = gcodeStats.value
+    if (!hasGcode.value || !stats) return null
+    const profile = isConnected.value ? controllerProfile.value : null
+    if (!profile?.motion) return { minutes: stats.estimatedTimeMin, source: 'theoretical' }
+
+    const { estimatedTimeMin } = analyzeGcode(generatedGcode.value, {
+      motion: profile.motion,
+      startPosition: workPositionAtHome(profile, originAlignment.value),
+      serial: profile.serialTiming,
+    })
+    return { minutes: estimatedTimeMin, source: 'grbl' }
+  })
 
   const selectionBounds = computed(() => {
     if (!selectedObjects.value.length) return null
@@ -1015,7 +1030,7 @@ export const useAppStore = defineStore('app', () => {
     selectedObject, selectedObjectId, activeLayerId, activeLayer, activeLayerColor, canvasTheme, canvasRevision,
     selectionRevision, snapEnabled, transformAnchor, aspectLocked, projectName, projectDirty, importMessages,
     workArea, originAlignment, serialConfig, laserSettings, isConnected, controllerProfile, workCoordinatesReady, isHoming, isStreaming, streamProgress,
-    generatedGcode, gcodeStats, gcodeDirty, consoleMessages, showGcodePreview, showGcodeModal,
+    generatedGcode, gcodeStats, gcodeEstimate, gcodeDirty, consoleMessages, showGcodePreview, showGcodeModal,
     hasImage, hasGcode, selectionBounds, history, redoHistory,
     getObject, descendantLeafIds, setSelection, canScaleSelection, scaleSelection, requestCanvasRender, applyControllerProfile, commitHistory, resetHistory, undo, redo,
     synchronizeLinkedLayers, applyMaterialToLayer, unlinkLayerMaterial, saveMaterialPreset, deleteMaterialPreset,

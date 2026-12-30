@@ -11,19 +11,10 @@ import {
 } from '@/utils/designGeometry'
 
 export { getObjectCanvasCorners } from '@/utils/designGeometry'
+export { analyzeGcode } from '@/utils/gcodeAnalysis'
+export type { GcodeStats } from '@/types'
 
 export interface Point2D { x: number; y: number }
-export interface GcodeStats {
-  lineCount: number
-  estimatedTimeMin: number
-  moveCount: number
-  minX: number
-  minY: number
-  maxX: number
-  maxY: number
-  widthMm: number
-  heightMm: number
-}
 
 const MAX_GCODE_LINES = 1_000_000
 const SCAN_EPSILON = 0.001
@@ -275,30 +266,4 @@ export function generateFrameGcode(points: Point2D[], travelSpeed: number): stri
     `G0 X${first.x.toFixed(3)} Y${first.y.toFixed(3)}`, `G1 F${travelSpeed}`,
     ...points.slice(1).map(p => `G1 X${p.x.toFixed(3)} Y${p.y.toFixed(3)} S0`),
     `G1 X${first.x.toFixed(3)} Y${first.y.toFixed(3)} S0`, 'G0 X0 Y0', 'M2'].join('\n')
-}
-
-export function analyzeGcode(gcode: string): GcodeStats {
-  const sourceLines = gcode.split('\n')
-  let moveCount = 0, minX = 0, minY = 0, maxX = 0, maxY = 0, totalTimeMin = 0, x = 0, y = 0
-  let absolute = true, motion: 'G0' | 'G1' = 'G0', rapidFeed = 3000, engravingFeed = 1500
-  for (const raw of sourceLines) {
-    const line = raw.split(';')[0].trim().toUpperCase()
-    if (!line) continue
-    if (/\bG90\b/.test(line)) absolute = true
-    if (/\bG91\b/.test(line)) absolute = false
-    if (/^G0(?:\s|$)/.test(line)) motion = 'G0'
-    if (/^G1(?:\s|$)/.test(line)) motion = 'G1'
-    const feedMatch = line.match(/F([\d.]+)/)
-    if (feedMatch) motion === 'G0' ? rapidFeed = Number(feedMatch[1]) : engravingFeed = Number(feedMatch[1])
-    const xm = line.match(/X(-?[\d.]+)/), ym = line.match(/Y(-?[\d.]+)/)
-    if (!xm && !ym) continue
-    const nx = xm ? (absolute ? Number(xm[1]) : x + Number(xm[1])) : x
-    const ny = ym ? (absolute ? Number(ym[1]) : y + Number(ym[1])) : y
-    const feed = motion === 'G0' ? rapidFeed : engravingFeed
-    if (feed > 0) totalTimeMin += Math.hypot(nx - x, ny - y) / feed
-    x = nx; y = ny
-    minX = Math.min(minX, x); minY = Math.min(minY, y); maxX = Math.max(maxX, x); maxY = Math.max(maxY, y)
-    moveCount++
-  }
-  return { lineCount: sourceLines.length, estimatedTimeMin: totalTimeMin, moveCount, minX, minY, maxX, maxY, widthMm: maxX - minX, heightMm: maxY - minY }
 }

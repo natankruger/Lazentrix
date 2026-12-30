@@ -1,9 +1,26 @@
-import type { ControllerProfile, MachineSettings, OriginAlignment } from '@/types'
+import type { ControllerProfile, GrblMotionSettings, MachineSettings, OriginAlignment } from '@/types'
+
+function readMotionSetting(text: string, key: number): number {
+  const setting = new RegExp(`^[ \\t]*\\$${key}[ \\t]*=[ \\t]*([+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:e[+-]?\\d+)?)(?=\\s|[;(]|$)`, 'im')
+  return Number(text.match(setting)?.[1])
+}
 
 function setting(text: string, key: number): number {
   const value = Number(text.match(new RegExp(`\\$${key}=([-+]?\\d+(?:\\.\\d+)?)`))?.[1])
   if (!Number.isFinite(value)) throw new Error(`A controladora não informou a configuração $${key}.`)
   return value
+}
+
+function readMotionSettings(text: string): GrblMotionSettings | undefined {
+  const maxRateX = readMotionSetting(text, 110)
+  const maxRateY = readMotionSetting(text, 111)
+  const accelerationX = readMotionSetting(text, 120)
+  const accelerationY = readMotionSetting(text, 121)
+  const junctionDeviationMm = readMotionSetting(text, 11)
+  const laserMode = readMotionSetting(text, 32)
+  if (![maxRateX, maxRateY, accelerationX, accelerationY].every(value => Number.isFinite(value) && value > 0)) return
+  if (!Number.isFinite(junctionDeviationMm) || junctionDeviationMm < 0 || (laserMode !== 0 && laserMode !== 1)) return
+  return { maxRateX, maxRateY, accelerationX, accelerationY, junctionDeviationMm, laserModeEnabled: laserMode === 1 }
 }
 
 export function parseControllerProfile(identity: string, settingsText: string): ControllerProfile {
@@ -17,7 +34,7 @@ export function parseControllerProfile(identity: string, settingsText: string): 
   if (!Number.isFinite(maxS) || maxS <= 0 || !Number.isFinite(widthMm) || widthMm <= 0 || !Number.isFinite(heightMm) || heightMm <= 0) {
     throw new Error('A controladora informou limites inválidos.')
   }
-  return { identity, settingsText, homingEnabled: homingEnabled === 1, homingDirectionMask, maxS, widthMm, heightMm }
+  return { identity, settingsText, homingEnabled: homingEnabled === 1, homingDirectionMask, maxS, widthMm, heightMm, motion: readMotionSettings(settingsText) }
 }
 
 export function controllerExecutionBlockReason(profile: ControllerProfile | null, machine: MachineSettings): string | null {

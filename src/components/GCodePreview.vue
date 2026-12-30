@@ -32,7 +32,7 @@
     <div class="preview-stats" v-if="stats">
       <span>Linhas: {{ stats.lineCount.toLocaleString() }}</span>
       <span>Movimentos: {{ stats.moveCount.toLocaleString() }}</span>
-      <span>Tempo est.: {{ formatTime(stats.estimatedTimeMin) }}</span>
+      <span v-if="store.gcodeEstimate">{{ formatGcodeEstimate(store.gcodeEstimate) }}</span>
       <span>Área: {{ stats.widthMm.toFixed(1) }} × {{ stats.heightMm.toFixed(1) }} mm</span>
       <span v-for="layer in outputLayers" :key="layer.id" class="legend"><i :style="{ background: layer.color }" />{{ layer.name }} · {{ layer.maxPowerPct }}% / S{{ Math.round(layer.maxPowerPct * store.machine.maxS / 100) }}</span>
     </div>
@@ -111,7 +111,7 @@
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted, watch, computed, nextTick } from 'vue'
 import { toCanvasCoords, useAppStore } from '@/stores/appStore'
-import { analyzeGcode, type GcodeStats } from '@/utils/gcodeGenerator'
+import { formatGcodeEstimate } from '@/utils/gcodeAnalysis'
 
 const store = useAppStore()
 
@@ -125,7 +125,7 @@ const emit = defineEmits<{ close: [] }>()
 const gcodeLoaded = ref(false)
 const showTravel  = ref(false) // Default to OFF so travel moves do not cover white spaces
 const theme       = ref<'light' | 'dark'>('light')
-const stats       = ref<GcodeStats | null>(null)
+const stats       = computed(() => store.gcodeStats)
 
 interface Move {
   x: number
@@ -235,7 +235,6 @@ function parseGcode(gcode: string): Move[] {
 }
 
 function loadGcode(gcode: string) {
-  stats.value = analyzeGcode(gcode)
   moves.value = parseGcode(gcode)
   gcodeLoaded.value = moves.value.length > 0
   currentMoveIndex.value = moves.value.length > 0 ? moves.value.length - 1 : 0
@@ -685,13 +684,6 @@ function runAnimationLoop() {
 
 function onSliderInput() {
   draw()
-}
-
-function formatTime(minutes: number): string {
-  if (minutes < 1) return `${Math.round(minutes * 60)}s`
-  const h = Math.floor(minutes / 60)
-  const m = Math.round(minutes % 60)
-  return h > 0 ? `${h}h ${m}m` : `${m}m`
 }
 </script>
 
