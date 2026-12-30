@@ -1,7 +1,7 @@
 <template>
   <Teleport to="body">
     <div class="vectorize-overlay" @mousedown.self="$emit('close')">
-      <section class="dialog" role="dialog" aria-modal="true" aria-labelledby="vectorize-title">
+      <section class="dialog" v-execution-host role="dialog" aria-modal="true" aria-labelledby="vectorize-title">
         <header><div><h2 id="vectorize-title">Vetorizar para corte</h2><span>{{ source.name }}</span></div><button title="Fechar" @click="$emit('close')">×</button></header>
         <div class="body">
           <aside class="controls">
@@ -32,6 +32,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { vExecutionHost } from '@/composables/executionHost'
 import type { RasterDesignObject, VectorContour, VectorizationResult, VectorizationSettings } from '@/types'
 import { cloneData, useAppStore } from '@/stores/appStore'
 import { imageDataToDataUrl } from '@/utils/imageProcessor'
@@ -92,8 +93,8 @@ onBeforeUnmount(() => { revision++; if (debounce) clearTimeout(debounce) })
 </script>
 
 <style scoped>
-.vectorize-overlay { position: fixed; inset: 0; z-index: 70; display: grid; place-items: center; padding: 20px; background: #0f172acc; }
-.dialog { width: min(1060px, 96vw); max-height: 92vh; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; overflow: hidden; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); color: var(--text); box-shadow: 0 18px 55px #0006; }
+.vectorize-overlay { position: fixed; inset: 0 0 var(--execution-height); z-index: 70; display: grid; place-items: center; padding: 20px; background: #0f172acc; }
+.dialog { width: min(1060px, 96vw); max-height: min(92vh, calc(100vh - var(--execution-height) - 40px)); display: grid; grid-template-rows: auto minmax(0, 1fr) auto; overflow: hidden; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); color: var(--text); box-shadow: 0 18px 55px #0006; }
 header, footer { min-height: 58px; padding: 10px 14px; display: flex; align-items: center; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--border); }header h2 { margin: 0; color: var(--text-strong); font-size: 17px; }header span, footer > span { color: var(--muted); font-size: 12px; }header > div { display: grid; gap: 2px; }header button { width: 32px; font-size: 20px; }
 .body { min-height: 0; display: grid; grid-template-columns: 260px minmax(0, 1fr); }.controls { overflow-y: auto; padding: 12px; border-right: 1px solid var(--border); }.controls label { min-height: 46px; display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 6px; font-size: 12px; }.controls label > input[type=range], .controls label > select { grid-column: 1 / -1; }.controls .check { display: flex; min-height: 36px; }.controls .check input { width: auto; }.controls details { margin-block: 5px 10px; padding: 8px 0; border-block: 1px solid var(--border); }.controls summary { cursor: pointer; color: var(--text-strong); }.unit { display: flex; align-items: center; }.unit input { width: 82px; }.unit i { padding-left: 5px; color: var(--muted); font-style: normal; }.hint { color: var(--muted); font-size: 11px; line-height: 1.45; }
 input, select, button { min-height: 30px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface); color: var(--text); font: inherit; padding: 4px 7px; }button { cursor: pointer; }button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }button:disabled { opacity: .4; }.primary { background: var(--accent); border-color: var(--accent); color: #21140b; font-weight: 700; }

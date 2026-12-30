@@ -3,7 +3,7 @@
     <!-- ── Header Controls ── -->
     <div class="preview-header">
       <div class="header-left">
-        <span class="preview-title">⬡ {{ store.activePlate.name }} · PRÉ-VISUALIZAÇÃO</span>
+        <span class="preview-title" :title="store.activePlate.name">Pré-visualização · {{ store.activePlate.name }}</span>
         <button
           class="prev-btn theme-toggle"
           @click="toggleTheme"
@@ -24,7 +24,7 @@
           <input type="checkbox" v-model="showTravel" />
           <span>Deslocamentos (G0)</span>
         </label>
-        <button class="prev-btn close" @click="$emit('close')">✕</button>
+        <button ref="closeButton" class="prev-btn close" aria-label="Fechar pré-visualização" @click="$emit('close')">✕</button>
       </div>
     </div>
 
@@ -65,7 +65,7 @@
     <div class="player-bar" v-if="gcodeLoaded">
       <div class="player-controls">
         <button class="player-btn play" @click="togglePlay">
-          {{ isPlaying ? '⏸ Pausa' : '▶ Simular' }}
+          {{ isPlaying ? '⏸ Pausar simulação' : '▶ Simular' }}
         </button>
 
         <button class="player-btn stop" @click="stopSimulation">
@@ -102,7 +102,7 @@
         <span>X: <strong>{{ currentPos.x.toFixed(2) }}</strong> mm</span>
         <span>Y: <strong>{{ currentPos.y.toFixed(2) }}</strong> mm</span>
         <span>Laser: <strong :class="{ active: currentPos.power > 0 }">{{ currentPos.power > 0 ? `${Math.round(currentPos.power / store.machine.maxS * 100)}% / S${currentPos.power}` : 'DESLIGADO' }}</strong></span>
-        <span>Progresso: <strong>{{ progressPercent }}%</strong></span>
+        <span>Simulação: <strong>{{ progressPercent }}%</strong></span>
       </div>
     </div>
   </div>
@@ -118,6 +118,9 @@ const store = useAppStore()
 const containerRef = ref<HTMLDivElement>()
 const wrapperRef   = ref<HTMLDivElement>()
 const canvasRef    = ref<HTMLCanvasElement>()
+const closeButton  = ref<HTMLButtonElement>()
+const previousFocus = document.activeElement as HTMLElement | null
+const resizeObserver = new ResizeObserver(handleResize)
 
 const emit = defineEmits<{ close: [] }>()
 
@@ -169,7 +172,8 @@ const outputLayers = computed(() => store.layers.filter(layer => layer.output &&
 
 // ── Lifecycle & Watchers ──────────────────────────────────────────────────────
 onMounted(() => {
-  window.addEventListener('resize', handleResize)
+  closeButton.value?.focus()
+  if (wrapperRef.value) resizeObserver.observe(wrapperRef.value)
   if (store.generatedGcode) {
     loadGcode(store.generatedGcode)
   } else {
@@ -178,7 +182,8 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
-  window.removeEventListener('resize', handleResize)
+  resizeObserver.disconnect()
+  if (previousFocus?.isConnected) previousFocus.focus()
   stopAnimationLoop()
 })
 
@@ -712,11 +717,16 @@ function onSliderInput() {
 
 .header-left {
   display: flex;
+  min-width: 0;
   align-items: center;
   gap: 12px;
+  margin-right: 12px;
 }
 
 .preview-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-family: var(--display);
   font-size: 11px;
   font-weight: 700;
@@ -726,11 +736,13 @@ function onSliderInput() {
 
 .preview-controls {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   gap: 8px;
 }
 
 .prev-btn {
+  white-space: nowrap;
   background: var(--bg-panel);
   border: 1px solid var(--border);
   color: var(--text);
@@ -739,7 +751,6 @@ function onSliderInput() {
   padding: 5px 12px;
   border-radius: 3px;
   cursor: pointer;
-  transition: all 0.15s;
 }
 
 .prev-btn:hover {
@@ -782,7 +793,6 @@ function onSliderInput() {
   cursor: pointer;
   display: grid;
   place-content: center;
-  transition: all 0.15s;
 }
 
 .prev-toggle input[type="checkbox"]:checked {
@@ -871,7 +881,6 @@ canvas {
   width: 28px;
   height: 28px;
   cursor: pointer;
-  transition: background 0.15s;
   display: grid;
   place-content: center;
 }
@@ -918,7 +927,6 @@ canvas {
   padding: 6px 14px;
   border-radius: 3px;
   cursor: pointer;
-  transition: all 0.15s;
 }
 
 .player-btn.play {

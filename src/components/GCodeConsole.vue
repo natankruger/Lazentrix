@@ -88,6 +88,7 @@ import type { ConsoleMessageType } from '@/types'
 
 const store = useAppStore()
 const serial = useSerial()
+const emit = defineEmits<{ hold: [paused: boolean] }>()
 
 const bodyRef      = ref<HTMLDivElement>()
 const messagesRef  = ref<HTMLDivElement>()
@@ -145,6 +146,11 @@ async function sendCommand() {
   historyIndex.value = -1
 
   cmdInput.value = ''
+
+  if (store.isStreaming && (cmd === '!' || cmd === '~')) {
+    emit('hold', cmd === '!')
+    return
+  }
 
   try {
     await serial.sendLine(cmd)
@@ -217,21 +223,17 @@ async function copyAll() {
 .blink-dot {
   width: 6px;
   height: 6px;
-  background: var(--red);
+  background: var(--danger);
   border-radius: 50%;
-  box-shadow: 0 0 5px var(--red);
-  transition: all 0.2s ease;
 }
 
 .blink-dot.active {
-  background: var(--green);
-  box-shadow: 0 0 6px var(--green);
-  animation: console-blink 1.5s infinite;
+  background: #24914b;
+  box-shadow: 0 0 0 3px #24914b20;
 }
 
-@keyframes console-blink {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.4; }
+@media (prefers-reduced-motion: no-preference) {
+  .blink-dot { transition: background-color 150ms ease, box-shadow 150ms ease; }
 }
 
 .console-actions {
@@ -255,7 +257,6 @@ async function copyAll() {
   padding: 2px 6px;
   border-radius: 2px;
   cursor: pointer;
-  transition: all 0.15s;
 }
 
 .console-btn:hover {
@@ -422,7 +423,6 @@ async function copyAll() {
   padding: 4px 12px;
   border-radius: 3px;
   cursor: pointer;
-  transition: all 0.15s;
 }
 
 .send-btn:hover:not(:disabled) {
@@ -456,7 +456,6 @@ async function copyAll() {
   padding: 3px 8px;
   border-radius: 12px;
   cursor: pointer;
-  transition: all 0.15s;
 }
 
 .quick-cmd:hover:not(:disabled) {

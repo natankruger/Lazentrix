@@ -76,6 +76,35 @@
         </div>
       </section>
       <template v-if="layer">
+        <section class="profiles">
+          <div class="section-heading">
+            <h3>PERFIL DE GRAVAÇÃO</h3>
+            <button :disabled="!!store.runningJob || store.isHoming || store.isStreaming"
+              :title="store.runningJob ? 'Disponível após o trabalho em andamento' : 'Gerenciar materiais'" @click="emit('materials')">Gerenciar</button>
+          </div>
+          <p v-if="store.materialLibraryStatus === 'loading' || store.materialLibraryStatus === 'saving'" role="status" class="hint">{{ store.materialLibraryStatus === 'loading' ? 'Carregando materiais…' : 'Salvando materiais…' }}</p>
+          <p v-if="store.materialLibraryError" role="alert" class="scale-error">{{ store.materialLibraryError }}</p>
+          <button v-if="store.materialLibraryStatus === 'error'" @click="store.initializeMaterialLibrary(true)">Tentar carregar novamente</button>
+          <p v-if="store.materialLibraryWarning" role="status" class="hint">{{ store.materialLibraryWarning }}</p>
+          <div class="profile-select">
+            <select aria-label="Perfil de gravação" :value="activeMaterial?.id ?? ''" :disabled="store.materialLibraryStatus !== 'ready'" @change="selectMaterial(($event.target as HTMLSelectElement).value)">
+              <option value="">{{ store.materialLibraryStatus === 'loading' ? 'Carregando…' : store.materialLibraryStatus === 'error' ? 'Biblioteca indisponível' : 'Personalizado' }}</option>
+              <option v-for="preset in matchingPresets" :key="preset.id" :value="preset.id">{{ preset.favorite === true ? '★ ' : '' }}{{ materialLabel(preset) }}</option>
+            </select>
+            <button :disabled="store.materialLibraryStatus !== 'ready'" title="Criar perfil com os ajustes desta camada" @click="openNewMaterial">Novo</button>
+          </div>
+          <div v-if="activeMaterial" class="material-description">
+            <strong v-if="!profileMatchesLayer(activeMaterial, layer)" class="changed">O perfil e a camada têm ajustes diferentes.</strong>
+            <strong>{{ activeMaterial.settings.feedRate }} mm/min · {{ activeMaterial.settings.maxPowerPct }}% · {{ activeMaterial.settings.passes }}×</strong>
+            <span>{{ activeMaterial.settings.laserMode ? LASER_MODES[activeMaterial.settings.laserMode].label : 'Mantém o disparo da camada.' }}</span>
+            <span v-if="activeMaterial.description">{{ activeMaterial.description }}</span>
+            <div class="profile-select">
+              <button :disabled="store.materialLibraryStatus !== 'ready'" @click="selectMaterial(activeMaterial.id)">Reaplicar à camada</button>
+              <button :disabled="store.materialLibraryStatus !== 'ready'" @click="openEditMaterial">Editar</button>
+            </div>
+          </div>
+          <div v-else-if="store.materialLibraryStatus === 'ready'" class="hint">Ajustes personalizados · {{ modeLabel(layer.mode) }}</div>
+        </section>
         <section>
           <div class="section-heading"><h3>AJUSTES RÁPIDOS</h3><div><button title="Selecionar objetos da camada" @click="selectLayerObjects">Sel.</button><button title="Copiar ajustes" @click="copyLayerSettings">Copiar</button><button title="Colar ajustes" :disabled="!layerClipboard" @click="pasteLayerSettings">Colar</button><button title="Duplicar camada" @click="store.duplicateLayer(layer.id)">⧉</button><button title="Excluir camada vazia" @click="removeLayer">⌫</button></div></div>
           <label>Nome <input v-model="layer.name" @change="finishLayer" /></label>
@@ -104,26 +133,6 @@
             <label v-if="layer.mode !== 'line'">Direção <select v-model="layer.scanDirection" @change="finishLayer"><option value="horizontal">Horizontal</option><option value="vertical">Vertical</option><option value="crosshatch">Cruzada</option></select></label>
           </div>
         </details>
-        <section>
-          <div class="section-heading"><h3>MATERIAIS</h3><div><button :disabled="store.materialLibraryStatus !== 'ready'" @click="openNewMaterial">Novo</button><button :disabled="!activeMaterial || store.materialLibraryStatus !== 'ready'" @click="openEditMaterial">Editar</button></div></div>
-          <p v-if="store.materialLibraryStatus === 'loading' || store.materialLibraryStatus === 'saving'" role="status" class="hint">{{ store.materialLibraryStatus === 'loading' ? 'Carregando materiais…' : 'Salvando materiais…' }}</p>
-          <p v-if="store.materialLibraryError" role="alert" class="scale-error">{{ store.materialLibraryError }}</p>
-          <button v-if="store.materialLibraryStatus === 'error'" @click="store.initializeMaterialLibrary(true)">Tentar carregar novamente</button>
-          <p v-if="store.materialLibraryWarning" role="status" class="hint">{{ store.materialLibraryWarning }}</p>
-          <label>Material
-            <select :value="activeMaterial?.id ?? ''" :disabled="store.materialLibraryStatus !== 'ready'" @change="selectMaterial(($event.target as HTMLSelectElement).value)">
-              <option value="">Personalizado</option>
-              <option v-for="preset in matchingPresets" :key="preset.id" :value="preset.id">{{ preset.material }}</option>
-            </select>
-          </label>
-          <div v-if="activeMaterial" class="material-description">
-            <span>Valores do cadastro; reaplique para atualizar esta camada.</span>
-            <strong>{{ activeMaterial.settings.feedRate }} mm/min · {{ activeMaterial.settings.maxPowerPct }}% · {{ activeMaterial.settings.passes }}×</strong>
-            <span>{{ activeMaterial.settings.laserMode ? LASER_MODES[activeMaterial.settings.laserMode].label : 'Disparo não salvo: mantém a escolha da camada.' }}</span>
-            <span>{{ activeMaterial.description || 'Sem descrição.' }}</span>
-          </div>
-          <div v-else class="hint">A camada usa ajustes personalizados.</div>
-        </section>
       </template>
     </fieldset>
 
@@ -149,9 +158,24 @@
         <p class="setting-description">Copiado ao criar uma camada. Camadas existentes mantêm seu disparo.</p>
         <label>S máximo <input v-model.number="store.machine.maxS" type="number" min="1" max="100000" @change="machineChanged" /></label>
       </section>
-      <section>
-        <h3>MOVIMENTO</h3>
-        <div class="jog"><button :disabled="!store.isConnected || store.isStreaming || store.isHoming" @click="$emit('jog', 0, 10)">Y+</button><button :disabled="!store.isConnected || store.isStreaming || store.isHoming" @click="$emit('jog', -10, 0)">X−</button><button :disabled="!store.isConnected || store.isStreaming || store.isHoming" @click="$emit('home')">⌂</button><button :disabled="!store.isConnected || store.isStreaming || store.isHoming" @click="$emit('jog', 10, 0)">X+</button><button :disabled="!store.isConnected || store.isStreaming || store.isHoming" @click="$emit('jog', 0, -10)">Y−</button></div>
+      <section aria-labelledby="movement-title">
+        <h3 id="movement-title">MOVIMENTO</h3>
+        <div class="jog-step" role="group" aria-label="Passo em milímetros">
+          <span>Passo</span>
+          <button v-for="step in jogSteps" :key="step" :aria-pressed="jogStep === step"
+            :disabled="store.isStreaming || store.isHoming" @click="jogStep = step">{{ step.toLocaleString('pt-BR') }} mm</button>
+        </div>
+        <fieldset class="jog" aria-label="Movimentação manual" :disabled="!store.isConnected || store.isStreaming || store.isHoming">
+          <button class="up" :aria-label="`Mover Y+ ${stepLabel}`" @click="$emit('jog', 0, jogStep)">↑ Y+</button>
+          <button class="left" :aria-label="`Mover X− ${stepLabel}`" @click="$emit('jog', -jogStep, 0)">← X−</button>
+          <button class="home" title="Referenciar máquina (homing)" aria-label="Referenciar máquina (homing)" @click="$emit('home')">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
+              <path d="m3 11 9-8 9 8v10h-6v-7H9v7H3z" />
+            </svg>
+          </button>
+          <button class="right" :aria-label="`Mover X+ ${stepLabel}`" @click="$emit('jog', jogStep, 0)">X+ →</button>
+          <button class="down" :aria-label="`Mover Y− ${stepLabel}`" @click="$emit('jog', 0, -jogStep)">↓ Y−</button>
+        </fieldset>
       </section>
       <section><button class="wide" @click="store.toggleCanvasTheme()">Tema da mesa: {{ store.canvasTheme === 'light' ? 'claro' : 'escuro' }}</button></section>
     </fieldset>
@@ -167,12 +191,17 @@ import type { LayerMode, LayerSettings, MaterialPreset, RasterDesignObject } fro
 import { isLayerCompatible } from '@/utils/designGeometry'
 import { LASER_MODES, LAYER_OPERATIONS, laserModeDescription } from '@/utils/laserMode'
 import MaterialDialog from '@/components/MaterialDialog.vue'
+import { filterMaterialProfiles, materialLabel, profileMatchesLayer } from '@/utils/materialProfiles'
 import { commonObjectScale, type ScaleAxis } from '@/utils/objectScale'
 
 const props = defineProps<{ ports: string[]; firmwareSuggestion?: { maxS: number; widthMm: number; heightMm: number } | null }>()
-const emit = defineEmits<{ mirror: [axis: 'x' | 'y']; align: [kind: string]; distribute: [axis: string]; vectorize: [sourceId: string]; cutOutline: [sourceId: string]; connect: []; disconnect: []; home: []; jog: [x: number, y: number]; refreshPorts: [] }>()
+const emit = defineEmits<{ materials: []; mirror: [axis: 'x' | 'y']; align: [kind: string]; distribute: [axis: string]; vectorize: [sourceId: string]; cutOutline: [sourceId: string]; connect: []; disconnect: []; home: []; jog: [x: number, y: number]; refreshPorts: [] }>()
 const store = useAppStore()
 const tab = ref<'object' | 'layer' | 'machine'>('object')
+defineExpose({ showMachine: () => { tab.value = 'machine' } })
+const jogSteps = [0.1, 1, 10] as const
+const jogStep = ref<typeof jogSteps[number]>(10)
+const stepLabel = computed(() => `${jogStep.value.toLocaleString('pt-BR')} mm`)
 const tabs = [{ id: 'object' as const, label: 'Objeto' }, { id: 'layer' as const, label: 'Camada' }, { id: 'machine' as const, label: 'Máquina' }]
 watch(() => store.activePlateId, () => { materialDialogOpen.value = false; dragLayer.value = -1 }, { flush: 'sync' })
 const dragLayer = ref(-1)
@@ -224,7 +253,7 @@ function resetScale() {
 const raster = computed(() => selected.value.length === 1 && selected.value[0].kind === 'raster' ? selected.value[0] as RasterDesignObject : null)
 const layer = computed(() => store.layers.find(item => item.id === store.activeLayerId) ?? null)
 const commonLayer = computed(() => selected.value.length && selected.value.every(item => item.layerId === selected.value[0].layerId) ? selected.value[0].layerId : '')
-const matchingPresets = computed(() => store.materialPresets.filter(item => item.operation === layer.value?.mode))
+const matchingPresets = computed(() => filterMaterialProfiles(store.materialPresets, '', layer.value?.mode))
 const activeMaterial = computed(() => matchingPresets.value.find(item => item.id === layer.value?.materialPresetId) ?? null)
 const layerHasRaster = computed(() => store.designObjects.some(item => item.kind === 'raster' && item.layerId === layer.value?.id))
 const layerHasVector = computed(() => store.designObjects.some(item => item.kind === 'vector' && item.layerId === layer.value?.id))
@@ -278,7 +307,8 @@ function openNewMaterial() { if (store.materialLibraryStatus !== 'ready') return
 function openEditMaterial() { if (store.materialLibraryStatus === 'ready' && activeMaterial.value) { editingPreset.value = activeMaterial.value; materialDialogOpen.value = true } }
 function materialSaved(preset: MaterialPreset, created: boolean) {
   materialDialogOpen.value = false
-  store.addImportMessage('success', created ? `${preset.material} criado e aplicado à camada.` : `${preset.material} atualizado no cadastro. Reaplique para usar os novos valores.`)
+  const action = layer.value?.materialPresetId === preset.id ? 'criado e aplicado à camada' : 'criado na biblioteca'
+  store.addImportMessage('success', created ? `${preset.material} ${action}.` : `${preset.material} atualizado no cadastro. Reaplique para usar os novos valores.`)
 }
 function materialDeleted() {
   materialDialogOpen.value = false
@@ -339,7 +369,26 @@ output { text-align: right; }
 .layer-summary span { font-size: 12px; color: var(--muted); }
 summary { cursor: pointer; font-size: 12px; color: var(--text-strong); }
 .details-body { padding-top: 8px; }
-.material-description { display: grid; gap: 3px; margin-top: 7px; padding: 8px; border-radius: 4px; background: var(--accent-soft); font-size: 12px; }.material-description span { color: var(--muted); line-height: 1.35; white-space: pre-wrap; }
+.profiles .section-heading { align-items: center; }
+.profiles button:disabled { cursor: default; opacity: .5; }
+.profile-select { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; margin-top: 7px; }
+.material-description { display: grid; gap: 3px; margin-top: 7px; padding: 8px; border-radius: 4px; background: var(--accent-soft); font-size: 12px; }
+.material-description span { color: #526174; line-height: 1.35; white-space: pre-wrap; overflow-wrap: anywhere; }
+.changed { color: #99420b; }
 .warning-box { margin: 10px; border: 1px solid #bd7b21; border-radius: 4px; display: grid; gap: 7px; background: #bd7b2115; font-size: 12px; }
-.jog { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; }.jog button:first-child { grid-column: 2 }.jog button:last-child { grid-column: 2 }
+.jog-step { display: grid; grid-template-columns: auto repeat(3, 1fr); align-items: center; gap: 4px; margin-bottom: 10px; }
+.jog-step span { margin-right: 6px; }
+.jog-step button[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: #993f05; font-weight: 700; }
+.jog {
+  margin: 0; padding: 0; border: 0; display: grid; gap: 5px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-areas: ". up ." "left home right" ". down .";
+}
+.jog button { min-height: 34px; font-size: 14px; font-weight: 600; }
+.jog .up { grid-area: up; }
+.jog .left { grid-area: left; }
+.jog .home { grid-area: home; display: grid; place-items: center; }
+.jog .right { grid-area: right; }
+.jog .down { grid-area: down; }
+.jog button:disabled, .jog-step button:disabled { opacity: .55; color: var(--text); cursor: default; border-color: var(--border); }
 </style>

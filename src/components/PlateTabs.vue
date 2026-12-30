@@ -59,7 +59,7 @@ async function openMenu(event: MouseEvent | KeyboardEvent, id: string) {
   if (!context.value || !menu.value) return
   const size = menu.value.getBoundingClientRect()
   context.value.x = Math.max(8, Math.min(context.value.x, window.innerWidth - size.width - 8))
-  context.value.y = Math.max(8, Math.min(context.value.y, window.innerHeight - size.height - 8))
+  context.value.y = Math.max(8, Math.min(context.value.y, (menu.value.parentElement?.clientHeight ?? window.innerHeight) - size.height - 8))
   menu.value.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus()
 }
 function menuKey(event: KeyboardEvent) {
@@ -148,7 +148,7 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
 .tab-close:disabled { opacity: .25; cursor: default; }
 .add-plate { flex: 0 0 30px; height: 30px; margin-top: 1px; padding: 0; border: 0; border-radius: 50%; background: transparent; font-size: 20px; color: var(--text); }
 .add-plate:hover { background: var(--accent-soft); }
-.menu-backdrop { position: fixed; inset: 0; z-index: 65; }
+.menu-backdrop { position: fixed; inset: 0 0 var(--execution-height); z-index: 65; }
 .plate-context-menu { position: fixed; display: grid; width: 220px; padding: 5px; border: 1px solid var(--border); border-radius: 7px; box-shadow: 0 6px 24px #0003; background: var(--panel); color: var(--text); }
 .plate-context-menu button { border: 0; border-radius: 4px; padding: 8px 12px; text-align: left; background: transparent; }
 .plate-context-menu button:hover:not(:disabled), .plate-context-menu button:focus-visible { background: var(--accent-soft); }

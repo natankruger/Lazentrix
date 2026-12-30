@@ -35,10 +35,12 @@ export interface Point2D { x: number; y: number }
 
 export interface MaterialPresetDraft {
   id?: string
+  duplicateOf?: string
   material: string
+  thicknessMm?: number | null
   description: string
   operation: LayerMode
-  laserMode: LaserMode
+  laserMode: LaserMode | 'inherit'
   feedRate: number
   minPowerPct: number
   maxPowerPct: number
@@ -50,7 +52,9 @@ export function validateMaterialPresetDraft(value: MaterialPresetDraft): string[
   if (!value.material.trim()) errors.push('Informe o nome do material.')
   else if (value.material.trim().length > 80) errors.push('O nome deve ter no máximo 80 caracteres.')
   if (value.description.length > 500) errors.push('A descrição deve ter no máximo 500 caracteres.')
-  if (!isLaserMode(value.laserMode)) errors.push('Selecione M3 constante ou M4 dinâmico para o disparo do laser.')
+  if (value.thicknessMm != null && (!Number.isFinite(value.thicknessMm) || value.thicknessMm < 0)) errors.push('Informe uma espessura válida em mm.')
+  if (!['image', 'line', 'fill'].includes(value.operation)) errors.push('Selecione uma operação válida.')
+  if (!isLaserMode(value.laserMode) && value.laserMode !== 'inherit') errors.push('Selecione M3 constante ou M4 dinâmico para o disparo do laser.')
   if (!Number.isFinite(value.minPowerPct) || value.minPowerPct < 0 || value.minPowerPct > 100) errors.push('A potência mínima deve ficar entre 0% e 100%.')
   if (!Number.isFinite(value.maxPowerPct) || value.maxPowerPct < 0 || value.maxPowerPct > 100) errors.push('A potência deve ficar entre 0% e 100%.')
   if (value.laserMode === 'dynamic' && value.minPowerPct > value.maxPowerPct) errors.push('A potência mínima não pode ser maior que a máxima no modo dinâmico.')
@@ -462,39 +466,53 @@ export const useAppStore = defineStore('app', () => {
     return true
   }
 
-  async function saveMaterialPreset(draft: MaterialPresetDraft, layerId: string): Promise<MaterialPreset> {
+  async function saveMaterialPreset(draft: MaterialPresetDraft, layerId?: string): Promise<MaterialPreset> {
     if (materialLibraryStatus.value === 'saving') throw new Error('Aguarde a gravação dos materiais.')
     await initializeMaterialLibrary()
-    assertEditable()
+    if (layerId) assertEditable()
     const errors = validateMaterialPresetDraft(draft)
     if (errors.length) throw new Error(errors[0])
-    const sourceLayer = layers.value.find(item => item.id === layerId && item.mode === draft.operation)
-    if (!sourceLayer) throw new Error('A camada selecionada não é compatível com este material.')
-    const existing = draft.id ? materialPresets.value.find(item => item.id === draft.id) : undefined
-    if (draft.id && !existing) throw new Error('O material não existe mais. Reabra o cadastro.')
+    if (draft.id && draft.duplicateOf) throw new Error('Uma cópia precisa de um novo identificador.')
+    const sourceLayer = layerId ? layers.value.find(item => item.id === layerId && item.mode === draft.operation) : undefined
+    if (layerId && !sourceLayer) throw new Error('A camada selecionada não é compatível com este material.')
+    const sourceId = draft.id ?? draft.duplicateOf
+    const source = materialPresets.value.find(item => item.id === sourceId)
+    if (sourceId && !source) throw new Error('O material não existe mais. Reabra o cadastro.')
+    if (source && source.operation !== draft.operation) throw new Error('A operação do perfil mudou. Reabra o cadastro.')
+    if (draft.laserMode === 'inherit' && (!source || source.settings.laserMode)) throw new Error('Revise o disparo do perfil antes de salvar.')
     const sourcePlateId = activePlateId.value
-    const preset: MaterialPreset = existing ? {
-      ...cloneData(existing), material: draft.material.trim(), description: draft.description.trim(),
-      settings: { ...cloneData(existing.settings), feedRate: draft.feedRate, minPowerPct: draft.minPowerPct,
-        maxPowerPct: draft.maxPowerPct, passes: draft.passes, laserMode: draft.laserMode }, updatedAt: new Date().toISOString(),
-    } : {
-      id: makeId('preset'), material: draft.material.trim(), thicknessMm: null,
+    const defaults = source?.settings ?? sourceLayer ?? createLayer(draft.operation)
+    const preset: MaterialPreset = {
+      ...(source ? cloneData(source) : {}),
+      id: draft.id ?? makeId('preset'), material: draft.material.trim(),
+      thicknessMm: draft.thicknessMm === undefined ? source?.thicknessMm ?? null : draft.thicknessMm,
       operation: draft.operation, description: draft.description.trim(),
       settings: {
-        laserMode: draft.laserMode,
+        lineSpacing: defaults.lineSpacing, linesPerMm: defaults.linesPerMm, dpi: defaults.dpi,
+        dither: defaults.dither, conversionTool: defaults.conversionTool,
+        ditherAlgorithm: defaults.ditherAlgorithm, scanDirection: defaults.scanDirection,
+        ...(source ? cloneData(source.settings) : {}),
+        ...(draft.laserMode === 'inherit' ? {} : { laserMode: draft.laserMode }),
         feedRate: draft.feedRate, minPowerPct: draft.minPowerPct, maxPowerPct: draft.maxPowerPct,
-        passes: draft.passes, lineSpacing: sourceLayer.lineSpacing, linesPerMm: sourceLayer.linesPerMm,
-        dpi: sourceLayer.dpi, dither: sourceLayer.dither, conversionTool: sourceLayer.conversionTool,
-        ditherAlgorithm: sourceLayer.ditherAlgorithm, scanDirection: sourceLayer.scanDirection,
+        passes: draft.passes,
       },
       updatedAt: new Date().toISOString(),
     }
+    if (draft.duplicateOf && typeof preset.favorite === 'boolean') delete preset.favorite
     await persistMaterialChange(() => materialLibraryClient.upsert(preset, materialLibrary.value.revision))
-    if (!existing) {
+    if (!source && sourceLayer) {
       if (activePlateId.value === sourcePlateId && canEditActivePlate.value && layers.value.includes(sourceLayer)) applyMaterialToLayer(sourceLayer.id, preset.id)
       else materialLibraryWarning.value = 'Material salvo. A mesa mudou; aplique o material manualmente.'
     }
     return materialPresets.value.find(item => item.id === preset.id)!
+  }
+
+  async function toggleMaterialFavorite(id: string) {
+    const preset = materialPresets.value.find(item => item.id === id)
+    if (!preset) throw new Error('O perfil não existe mais.')
+    if (preset.favorite !== undefined && typeof preset.favorite !== 'boolean') throw new Error('O campo de favorito deste perfil tem formato desconhecido e foi preservado.')
+    const updated = { ...cloneData(preset), favorite: preset.favorite !== true }
+    await persistMaterialChange(() => materialLibraryClient.upsert(updated, materialLibrary.value.revision))
   }
 
   async function deleteMaterialPreset(id: string): Promise<boolean> {
@@ -1033,7 +1051,7 @@ export const useAppStore = defineStore('app', () => {
     generatedGcode, gcodeStats, gcodeEstimate, gcodeDirty, consoleMessages, showGcodePreview, showGcodeModal,
     hasImage, hasGcode, selectionBounds, history, redoHistory,
     getObject, descendantLeafIds, setSelection, canScaleSelection, scaleSelection, requestCanvasRender, applyControllerProfile, commitHistory, resetHistory, undo, redo,
-    synchronizeLinkedLayers, applyMaterialToLayer, unlinkLayerMaterial, saveMaterialPreset, deleteMaterialPreset,
+    synchronizeLinkedLayers, applyMaterialToLayer, unlinkLayerMaterial, saveMaterialPreset, deleteMaterialPreset, toggleMaterialFavorite,
     initializeMaterialLibrary, materialLibraryStatus, materialLibraryError, materialLibraryWarning,
     ensureLayer, addLayer, duplicateLayer, removeLayer, reorderLayer, addImportResult, assignSelectionToLayer, applyVectorization, applyCutOutline, updateObject, removeObjects,
     groupSelection, ungroupSelection, addConsoleMessage, clearConsole, addImportMessage, clearProject, toggleCanvasTheme,

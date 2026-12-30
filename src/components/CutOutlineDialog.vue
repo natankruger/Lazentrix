@@ -1,7 +1,7 @@
 <template>
   <Teleport to="body">
     <div class="cut-outline-overlay" @mousedown.self="close">
-      <form class="dialog" role="dialog" aria-modal="true" aria-labelledby="cut-outline-title" @keydown.esc.prevent="cancelGestureOrClose" @submit.prevent="apply">
+      <form class="dialog" v-execution-host role="dialog" aria-modal="true" aria-labelledby="cut-outline-title" @keydown.esc.prevent="cancelGestureOrClose" @submit.prevent="apply">
         <header><div><h2 id="cut-outline-title">Criar corte destacado</h2><span>{{ source.name }}</span></div><button type="button" title="Fechar" @click="close">×</button></header>
         <main>
           <section class="controls">
@@ -97,6 +97,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
+import { vExecutionHost } from '@/composables/executionHost'
 import type { CutOutlineKind, CutOutlineResult, CutOutlineSettings, RasterDesignObject, VectorPoint } from '@/types'
 import { useAppStore } from '@/stores/appStore'
 import {
@@ -383,8 +384,8 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .warning { margin: 0; color: #d97706; font-size: 12px; line-height: 1.45; }
-.cut-outline-overlay { position: fixed; inset: 0; z-index: 70; display: grid; place-items: center; padding: 18px; background: #0f172acc; }
-.dialog { width: min(700px, 100%); max-height: calc(100vh - 36px); overflow: auto; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); color: var(--text); box-shadow: 0 18px 55px #0006; }
+.cut-outline-overlay { position: fixed; inset: 0 0 var(--execution-height); z-index: 70; display: grid; place-items: center; padding: 18px; background: #0f172acc; }
+.dialog { width: min(700px, 100%); max-height: calc(100vh - var(--execution-height) - 36px); overflow: auto; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); color: var(--text); box-shadow: 0 18px 55px #0006; }
 header, footer { min-height: 56px; padding: 10px 14px; display: flex; align-items: center; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--border); }header h2 { margin: 0; color: var(--text-strong); font-size: 17px; }header span { color: var(--muted); font-size: 12px; }header > div { display: grid; gap: 2px; }header button { width: 32px; font-size: 20px; }
 main { display: grid; grid-template-columns: minmax(220px, .9fr) minmax(260px, 1.1fr); gap: 16px; padding: 16px 14px; }.controls { display: grid; align-content: start; gap: 16px; }fieldset { display: grid; gap: 9px; margin: 0; padding: 10px; border: 1px solid var(--border); border-radius: 5px; }legend { padding: 0 4px; color: var(--text-strong); font-size: 12px; font-weight: 700; }fieldset label { display: flex; align-items: center; gap: 7px; font-size: 13px; }.spacing { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--text-strong); font-size: 12px; font-weight: 700; }.unit { display: flex; align-items: center; }.unit input { width: 96px; }.unit i { padding-left: 6px; color: var(--muted); font-style: normal; font-weight: 400; }details { padding: 10px; border: 1px solid var(--border); border-radius: 5px; }summary { cursor: pointer; color: var(--text-strong); font-size: 12px; font-weight: 700; }.sensitivity { display: grid; grid-template-columns: 1fr auto; gap: 8px; margin-top: 12px; font-size: 12px; }.sensitivity input { grid-column: 1 / -1; width: 100%; }.sensitivity output { color: var(--muted); }.hint, details p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.45; }.error { margin: -5px 0 0; color: var(--danger); font-size: 12px; line-height: 1.4; }
 .preview { min-width: 0; margin: 0; display: grid; grid-template-rows: auto minmax(210px, 1fr); gap: 6px; }.preview figcaption { color: var(--text-strong); font-size: 12px; font-weight: 700; }.preview-canvas { min-height: 210px; display: grid; place-items: center; overflow: hidden; border: 1px solid var(--border); border-radius: 5px; background-color: #fff; background-image: linear-gradient(45deg,#e5e7eb 25%,transparent 25%),linear-gradient(-45deg,#e5e7eb 25%,transparent 25%),linear-gradient(45deg,transparent 75%,#e5e7eb 75%),linear-gradient(-45deg,transparent 75%,#e5e7eb 75%); background-size: 16px 16px; background-position: 0 0,0 8px,8px -8px,-8px 0; }.preview svg { width: 100%; height: 100%; }.preview path { fill: none; stroke: #dc2626; stroke-width: 1.5; vector-effect: non-scaling-stroke; pointer-events: none; }.status { padding: 14px; color: var(--muted); text-align: center; font-size: 12px; }.status.error { color: var(--danger); }

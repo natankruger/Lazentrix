@@ -1,10 +1,10 @@
 <template>
   <Teleport to="body">
     <div class="plate-settings-overlay" @click.self="$emit('close')" @keydown="onKey">
-      <form ref="form" class="plate-settings" role="dialog" aria-modal="true" aria-labelledby="plate-settings-title" tabindex="-1" @submit.prevent="save">
+      <form ref="form" class="plate-settings" v-execution-host role="dialog" aria-modal="true" aria-labelledby="plate-settings-title" tabindex="-1" @submit.prevent="save">
         <header><div><h2 id="plate-settings-title">Configurar mesa</h2><span>{{ plate?.name }}</span></div><button type="button" aria-label="Fechar configurações" @click="$emit('close')">×</button></header>
         <fieldset :disabled="locked || !plate">
-          <label>Material <input ref="nameInput" v-model="draft.name" maxlength="80" /></label>
+          <label>Material da mesa <input ref="nameInput" v-model="draft.name" maxlength="80" /></label>
           <label>Formato <select v-model="format" @change="changeFormat"><option value="custom">Personalizado</option><option value="portrait">A4 retrato</option><option value="landscape">A4 paisagem</option></select></label>
           <div class="columns">
             <label>Largura (mm) <input v-model.number="draft.widthMm" type="number" min="0.1" step="any" required @input="format = 'custom'" /></label>
@@ -24,6 +24,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { vExecutionHost } from '@/composables/executionHost'
 import { cloneData, useAppStore } from '@/stores/appStore'
 const props = defineProps<{ plateId: string }>()
 const emit = defineEmits<{ close: [] }>()
@@ -62,8 +63,8 @@ onBeforeUnmount(() => { if (previousFocus?.isConnected) previousFocus.focus() })
 </script>
 
 <style scoped>
-.plate-settings-overlay { position: fixed; inset: 0; z-index: 70; display: grid; place-items: center; padding: 20px; background: #0f172a99; }
-.plate-settings { width: min(460px, 94vw); max-height: 90vh; overflow-y: auto; color: var(--text); background: var(--panel); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 15px 50px #0004; }
+.plate-settings-overlay { position: fixed; inset: 0 0 var(--execution-height); z-index: 70; display: grid; place-items: center; padding: 20px; background: #0f172a99; }
+.plate-settings { width: min(460px, 94vw); max-height: min(90vh, calc(100vh - var(--execution-height) - 40px)); overflow-y: auto; color: var(--text); background: var(--panel); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 15px 50px #0004; }
 header { display: flex; justify-content: space-between; align-items: center; padding: 18px 22px; border-bottom: 1px solid var(--border); }
 h2 { margin: 0 0 4px; font-size: 17px; color: var(--text-strong); } header span { font-size: 12px; color: var(--muted); }
 header button { font-size: 20px; background: none; border: 0; }

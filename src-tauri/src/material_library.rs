@@ -237,6 +237,32 @@ mod tests {
     fn preset(id: &str) -> Value { json!({"id":id,"material":"MDF","operation":"line","settings":{"feedRate":650,"minPowerPct":10,"maxPowerPct":92,"passes":3,"futureSetting":true},"futureField":42}) }
 
     #[test]
+    fn favorites_and_copies_round_trip_without_upgrading_v1() {
+        let dir = TestDirectory::new();
+        let repo = dir.repo();
+        let original = repo.mutate(0, Some(preset("one")), None).unwrap().library;
+        let mut favorite = original.presets[0].clone();
+        favorite["favorite"] = json!(true);
+        favorite["thicknessMm"] = json!(2.5);
+        let saved = repo.mutate(original.revision, Some(favorite), None).unwrap().library;
+        let mut copy = saved.presets[0].clone();
+        copy["id"] = json!("two");
+        copy.as_object_mut().unwrap().remove("favorite");
+        repo.mutate(saved.revision, Some(copy), None).unwrap();
+        let loaded = dir.repo().load().unwrap().library;
+        assert_eq!(loaded.schema_version, 1);
+        assert_eq!(loaded.presets.len(), 2);
+        assert_eq!(loaded.presets[0]["favorite"], true);
+        assert!(loaded.presets[1].get("favorite").is_none());
+        for record in loaded.presets {
+            assert_eq!(record["thicknessMm"], 2.5);
+            assert_eq!(record["futureField"], 42);
+            assert_eq!(record["settings"]["futureSetting"], true);
+            assert!(record["settings"].get("laserMode").is_none());
+        }
+    }
+
+    #[test]
     fn saves_immediately_preserves_fields_and_reopens() {
         let dir = TestDirectory::new(); let repo = dir.repo();
         let saved = repo.mutate(0, Some(preset("one")), None).unwrap();

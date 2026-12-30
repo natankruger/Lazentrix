@@ -1,6 +1,6 @@
 [package]
 name = "lazentrix"
-version = "0.1.0"
+version = "0.2.1"
 description = "Lazentrix desktop laser engraving and GRBL control software"
 authors = ["Lazentrix"]
 license = "MIT"

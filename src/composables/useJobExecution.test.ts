@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { useAppStore } from '@/stores/appStore'
+import { useExecutionControls } from './useExecutionControls'
 import { useJobExecution } from './useJobExecution'
 
 function deferred() {
@@ -19,6 +20,85 @@ function preparedStore() {
 }
 beforeEach(() => { setActivePinia(createPinia()); vi.stubGlobal('localStorage', { getItem: () => null, setItem: vi.fn() }) })
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
+
+describe('controles da execução', () => {
+  function setup() {
+    const store = preparedStore()
+    vi.spyOn(store, 'addImportMessage').mockImplementation(() => {})
+    const serial = { pauseJob: vi.fn(async () => {}), resumeJob: vi.fn(async () => {}), emergencyStop: vi.fn(async () => {}) }
+    return { store, serial, controls: useExecutionControls(store, serial) }
+  }
+
+  it('bloqueia comandos no homing e mantém a parada após o envio de 100% das linhas', async () => {
+    const { store, serial, controls } = setup()
+    store.isHoming = true
+    expect(controls.status).toBe('Referenciando')
+    await controls.setPaused(true)
+    await controls.stop(true)
+    expect(serial.pauseJob).not.toHaveBeenCalled()
+    expect(serial.emergencyStop).not.toHaveBeenCalled()
+    store.isHoming = false
+    store.isStreaming = true
+    store.streamProgress = { current: 4, total: 4, percent: 100, response: 'ok' }
+    expect(controls.status).toBe('Finalizando')
+    expect(controls.canStop).toBe(true)
+    store.isConnected = false
+    expect(controls.canStop).toBe(false)
+    expect(controls.canToggle).toBe(false)
+  })
+
+  it('mantém a pausa e o progresso ao editar outra mesa, inclusive após falha de retomada', async () => {
+    const { store, serial, controls } = setup()
+    store.isStreaming = true
+    store.streamProgress = { current: 1, total: 4, percent: 25, response: 'ok' }
+    await controls.setPaused(true)
+    store.createPlate()
+    expect(controls.paused).toBe(true)
+    expect(controls.percent).toBe(25)
+    serial.resumeJob.mockRejectedValueOnce(new Error('GRBL'))
+    await controls.setPaused(false)
+    expect(controls.error).toMatch(/retomar/)
+    expect(controls.paused).toBe(true)
+    await controls.setPaused(false)
+    expect(controls.error).toBe('')
+    expect(controls.paused).toBe(false)
+  })
+
+  it('permite parar durante a pausa pendente e ignora a resposta do trabalho anterior', async () => {
+    const { store, serial, controls } = setup()
+    store.isStreaming = true
+    const hold = deferred()
+    serial.pauseJob.mockReturnValueOnce(hold.promise)
+    const pending = controls.setPaused(true)
+    await controls.setPaused(true)
+    expect(serial.pauseJob).toHaveBeenCalledOnce()
+    expect(controls.canStop).toBe(true)
+    await controls.stop(true)
+    await controls.stop(false)
+    expect(serial.emergencyStop).toHaveBeenCalledOnce()
+    expect(controls.canStop).toBe(false)
+    store.isStreaming = false
+    store.isStreaming = true
+    hold.resolve()
+    await pending
+    expect(controls.paused).toBe(false)
+    expect(controls.canToggle).toBe(true)
+  })
+
+  it('informa falha de cancelamento e permite tentar a parada novamente', async () => {
+    const { store, serial, controls } = setup()
+    store.isStreaming = true
+    await controls.setPaused(true)
+    serial.emergencyStop.mockRejectedValueOnce(new Error('GRBL'))
+    await controls.stop(false)
+    expect(controls.error).toMatch(/parada/)
+    expect(store.addImportMessage).not.toHaveBeenCalled()
+    expect(controls.paused).toBe(true)
+    await controls.stop(true)
+    expect(serial.emergencyStop).toHaveBeenCalledTimes(2)
+    expect(controls.error).toBe('')
+  })
+})
 
 describe('execução independente da aba aberta', () => {
   it('reserva durante homing, bloqueia a origem e envia o snapshot após editar outra mesa', async () => {

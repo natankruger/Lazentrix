@@ -1,7 +1,37 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_MACHINE_SETTINGS } from '@/types'
 import { createLayer, defaultMaterial } from '@/stores/appStore'
-import { parseProject, serializeProject } from './projectFile'
+import { dropKind, parseProject, serializeProject } from './projectFile'
+import { withRecentProject } from './recentProjects'
+
+describe('abertura pela tela inicial', () => {
+  it.each(['arte.lazentrix', 'legado.LASERCNC', 'exemplo.json'])('abre %s apenas quando solto sozinho', name => {
+    expect(dropKind([{ name }])).toBe('project')
+    expect(dropKind([{ name }, { name: 'outra.svg' }])).toBe('invalid')
+    expect(dropKind([{ name }, { name: 'outro.lazentrix' }])).toBe('invalid')
+  })
+
+  it('mantém a importação conjunta de artes, inclusive LAC', () => {
+    expect(dropKind([{ name: 'a.lac' }, { name: 'b.png' }, { name: 'c.svg' }])).toBe('artwork')
+  })
+
+  it('mantém as três últimas cópias e atualiza o conteúdo após reordenar mesas', async () => {
+    const older = withRecentProject([], new File(['1'], 'A.lazentrix'), ['a', 'b'])
+    const list = withRecentProject(older, new File(['2'], 'B.json'))
+    const updated = withRecentProject(list, new File(['3'], 'A.lazentrix'), ['b', 'a'])
+    expect(updated.map(entry => entry.file.name)).toEqual(['A.lazentrix', 'B.json'])
+    expect(await updated[0].file.text()).toBe('3')
+    const newer = withRecentProject(updated, new File(['4'], 'C.lasercnc'))
+    const latest = withRecentProject(newer, new File(['5'], 'D.json'))
+    expect(latest.map(entry => entry.file.name)).toEqual(['D.json', 'C.lasercnc', 'A.lazentrix'])
+  })
+
+  it('distingue projetos homônimos com mesas diferentes', () => {
+    const file = new File(['{}'], 'Sem título.lazentrix')
+    const list = withRecentProject([], file, ['a'])
+    expect(withRecentProject(list, file, ['b'])).toHaveLength(2)
+  })
+})
 
 describe('disparo nos projetos', () => {
   it.each(['constant', 'dynamic'] as const)('migra V2 usando o modo %s do projeto, sem substituir escolhas explícitas', laserMode => {

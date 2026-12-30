@@ -2,6 +2,14 @@ import type { DesignObject, MachineSettings, ProjectFileV2, ProjectFileV3, Plate
 import { cloneData, createLayer, defaultMaterial, makeId, migrateLayer } from '@/stores/appStore'
 import { initializeImportedSize } from '@/utils/objectScale'
 
+export const PROJECT_EXTENSIONS = ['.lazentrix', '.lasercnc', '.json']
+
+export function dropKind(files: Pick<File, 'name'>[]) {
+  const hasProject = files.some(file => PROJECT_EXTENSIONS.some(extension => file.name.toLowerCase().endsWith(extension)))
+  if (!hasProject) return 'artwork'
+  return files.length === 1 ? 'project' : 'invalid'
+}
+
 function parseLegacyProject(project: any, defaults: MachineSettings): Omit<ProjectFileV2, 'objects'> & { objects: DesignObject[] } {
   if (project?.version === 2 && Array.isArray(project.objects) && Array.isArray(project.layers)) {
     const machine = { ...defaults, ...project.machine }

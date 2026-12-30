@@ -228,6 +228,7 @@ export const DEFAULT_MACHINE_SETTINGS: MachineSettings = {
 export interface MaterialPreset {
   id: string
   material: string
+  favorite?: boolean
   thicknessMm: number | null
   operation: LayerMode
   description: string

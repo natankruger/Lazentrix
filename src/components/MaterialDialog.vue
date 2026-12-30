@@ -1,18 +1,29 @@
 <template>
   <Teleport to="body">
-    <div class="material-overlay" @mousedown.self="!busy && $emit('close')">
-      <form class="material-dialog" role="dialog" aria-modal="true" aria-labelledby="material-title" :aria-busy="busy" novalidate @submit.prevent="save">
+    <dialog ref="dialog" v-execution-host role="dialog" aria-modal="true" aria-labelledby="material-title" @cancel.prevent="cancel">
+      <form class="material-dialog" :aria-busy="busy" novalidate @submit.prevent="save">
         <header>
-          <div><h2 id="material-title">{{ preset ? 'Editar material' : 'Novo material' }}</h2><span>{{ modeLabel }} · disponível somente para este tipo de impressão</span></div>
-          <button type="button" title="Fechar" :disabled="busy" @click="$emit('close')">×</button>
+          <div><h2 id="material-title">{{ duplicate ? 'Duplicar perfil' : preset ? 'Editar perfil' : 'Novo perfil de material' }}</h2>
+            <span>{{ layer && !preset ? 'Os ajustes serão aplicados à camada atual.' : 'As camadas existentes mantêm seus ajustes.' }}</span>
+          </div>
+          <button type="button" aria-label="Fechar formulário" :disabled="busy" @click="cancel">×</button>
         </header>
 
         <fieldset :disabled="busy">
-          <label>Nome <input ref="nameInput" v-model.trim="draft.material" maxlength="80" required /></label>
-          <label class="description">Descrição <textarea v-model="draft.description" maxlength="500" rows="4" placeholder="Ex.: compensado de 3 mm, foco na superfície…" /></label>
-          <label>Disparo do laser <select v-model="draft.laserMode" aria-describedby="material-laser-description"><option v-for="(laser, mode) in LASER_MODES" :key="mode" :value="mode">{{ laser.label }}</option></select></label>
-          <p id="material-laser-description" class="laser-description">{{ laserModeDescription(draft.laserMode, draft.operation) }}</p>
-          <template v-if="draft.laserMode === 'dynamic'">
+          <label>Nome <input ref="nameInput" v-model="draft.material" maxlength="80" placeholder="Ex. MDF natural" required /></label>
+          <label>Operação
+            <select v-model="draft.operation" :disabled="!!preset || !!layer">
+              <option v-for="(item, mode) in LAYER_OPERATIONS" :key="mode" :value="mode">{{ item.label }}</option>
+            </select>
+          </label>
+          <label>Espessura <span class="unit"><input :value="draft.thicknessMm" type="number" min="0" step="any" placeholder="Opcional" @input="setThickness" /><i>mm</i></span></label>
+          <label class="description">Descrição <textarea v-model="draft.description" maxlength="500" rows="2" placeholder="Anotações sobre o material e o resultado…" /></label>
+          <label>Disparo do laser <select v-model="draft.laserMode" aria-describedby="material-laser-description">
+            <option v-if="preset && !preset.settings.laserMode" value="inherit">Manter o disparo da camada</option>
+            <option v-for="(laser, mode) in LASER_MODES" :key="mode" :value="mode">{{ laser.label }}</option>
+          </select></label>
+          <p id="material-laser-description" class="laser-description">{{ draft.laserMode === 'inherit' ? 'Este perfil antigo mantém o disparo escolhido na camada.' : laserModeDescription(draft.laserMode, draft.operation) }}</p>
+          <template v-if="draft.laserMode !== 'constant'">
             <label>Potência mínima <span class="unit"><input v-model.number="draft.minPowerPct" type="number" min="0" :max="draft.maxPowerPct" step="0.1" required /><i>%</i></span></label>
             <label>Potência máxima <span class="unit"><input v-model.number="draft.maxPowerPct" type="number" :min="draft.minPowerPct" max="100" step="0.1" required /><i>%</i></span></label>
             <div class="equivalent">Equivale a S{{ Math.round(draft.minPowerPct * store.machine.maxS / 100) }} a S{{ Math.round(draft.maxPowerPct * store.machine.maxS / 100) }} de S{{ store.machine.maxS }}</div>
@@ -24,58 +35,72 @@
           <label>Velocidade <span class="unit"><input v-model.number="draft.feedRate" type="number" min="1" max="10000" step="1" required /><i>mm/min</i></span></label>
           <label>Passadas <input v-model.number="draft.passes" type="number" min="1" max="100" step="1" required /></label>
 
-          <div v-if="errors.length" class="errors" role="alert"><span v-for="message in errors" :key="message">{{ message }}</span></div>
-          <div v-if="confirmDelete" class="delete-confirm">
+          <div v-if="errors.length" ref="errorBox" class="errors" role="alert"><span v-for="message in errors" :key="message">{{ message }}</span></div>
+          <div v-if="confirmDelete" ref="deleteBox" class="delete-confirm">
             <span>Excluir este material? As camadas manterão os valores atuais como “Personalizado”.</span>
             <div><button type="button" @click="confirmDelete = false">Cancelar</button><button type="button" class="danger" @click="remove">Confirmar exclusão</button></div>
           </div>
         </fieldset>
 
         <footer>
-          <button v-if="preset && !confirmDelete" type="button" class="danger-link" :disabled="busy || store.materialLibraryStatus !== 'ready'" @click="confirmDelete = true">Excluir material</button><span v-else />
-          <div><button type="button" :disabled="busy" @click="$emit('close')">Cancelar</button><button type="submit" class="primary" :disabled="busy || store.materialLibraryStatus !== 'ready'">{{ busy ? 'Salvando…' : preset ? 'Salvar alterações' : 'Criar e aplicar' }}</button></div>
+          <button v-if="layer && preset && !confirmDelete" type="button" class="danger-link" :disabled="busy || store.materialLibraryStatus !== 'ready'" @click="confirmDelete = true">Excluir perfil</button><span v-else />
+          <div><button type="button" :disabled="busy" @click="cancel">Cancelar</button><button type="submit" class="primary" :disabled="busy || confirmDelete || store.materialLibraryStatus !== 'ready'">{{ busy ? 'Salvando…' : duplicate ? 'Criar cópia' : preset ? 'Salvar alterações' : layer ? 'Criar e aplicar' : 'Criar perfil' }}</button></div>
         </footer>
       </form>
-    </div>
+    </dialog>
   </Teleport>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, reactive, ref } from 'vue'
-import type { LayerSettings, MaterialPreset } from '@/types'
-import { useAppStore, validateMaterialPresetDraft, type MaterialPresetDraft } from '@/stores/appStore'
+import { onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { vExecutionHost } from '@/composables/executionHost'
+import type { LayerMode, LayerSettings, MaterialPreset } from '@/types'
+import { createLayer, useAppStore, validateMaterialPresetDraft, type MaterialPresetDraft } from '@/stores/appStore'
 import { LASER_MODES, LAYER_OPERATIONS, laserModeDescription } from '@/utils/laserMode'
 
-const props = defineProps<{ layer: LayerSettings; preset?: MaterialPreset | null }>()
+const props = defineProps<{ layer?: LayerSettings; preset?: MaterialPreset | null; duplicate?: boolean; initialOperation?: LayerMode }>()
 const emit = defineEmits<{ close: []; saved: [preset: MaterialPreset, created: boolean]; deleted: [presetId: string] }>()
 const store = useAppStore()
 const sourcePlateId = store.activePlateId, sourceRuntime = store.activeRuntime
+const dialog = ref<HTMLDialogElement>()
 const nameInput = ref<HTMLInputElement>()
+const errorBox = ref<HTMLElement>()
+const deleteBox = ref<HTMLElement>()
 const errors = ref<string[]>([])
 const confirmDelete = ref(false)
 const busy = ref(false)
+const operation = props.preset?.operation ?? props.layer?.mode ?? props.initialOperation ?? 'image'
+const settings = props.preset?.settings ?? props.layer ?? createLayer(operation, undefined, 0, store.machine.laserMode)
 const draft = reactive<MaterialPresetDraft>({
-  id: props.preset?.id,
-  material: props.preset?.material ?? '',
+  id: props.duplicate ? undefined : props.preset?.id,
+  duplicateOf: props.duplicate ? props.preset?.id : undefined,
+  material: props.duplicate && props.preset ? props.preset.material.slice(0, 72) + ' (cópia)' : props.preset?.material ?? '',
+  thicknessMm: props.preset?.thicknessMm ?? null,
   description: props.preset?.description ?? '',
-  operation: props.preset?.operation ?? props.layer.mode,
-  laserMode: props.preset?.settings.laserMode ?? props.layer.laserMode,
-  feedRate: props.preset?.settings.feedRate ?? props.layer.feedRate,
-  minPowerPct: props.preset?.settings.minPowerPct ?? props.layer.minPowerPct,
-  maxPowerPct: props.preset?.settings.maxPowerPct ?? props.layer.maxPowerPct,
-  passes: props.preset?.settings.passes ?? props.layer.passes,
+  operation, laserMode: settings.laserMode ?? 'inherit', feedRate: settings.feedRate,
+  minPowerPct: settings.minPowerPct, maxPowerPct: settings.maxPowerPct, passes: settings.passes,
 })
-const modeLabel = computed(() => LAYER_OPERATIONS[draft.operation].label)
+
+function setThickness(event: Event) {
+  const input = event.target as HTMLInputElement
+  draft.thicknessMm = input.value === '' && !input.validity.badInput ? null : input.valueAsNumber
+}
+
+function cancel() {
+  if (busy.value) return
+  if (confirmDelete.value) confirmDelete.value = false
+  else emit('close')
+}
 
 async function save() {
-  if (busy.value || store.materialLibraryStatus !== 'ready') return
+  if (busy.value || confirmDelete.value || store.materialLibraryStatus !== 'ready') return
   errors.value = validateMaterialPresetDraft(draft)
   if (errors.value.length) return
   busy.value = true
   try {
     if (store.activePlateId !== sourcePlateId || store.activeRuntime !== sourceRuntime) throw new Error('A mesa mudou. Abra o material novamente.')
     const created = !draft.id
-    const saved = await store.saveMaterialPreset(draft, props.layer.id)
+    const saved = await store.saveMaterialPreset(draft, props.layer?.id)
     emit('saved', saved, created)
   } catch (error) {
     errors.value = [error instanceof Error ? error.message : String(error)]
@@ -91,12 +116,19 @@ async function remove() {
   finally { busy.value = false }
 }
 
-onMounted(() => nextTick(() => nameInput.value?.focus()))
+watch([errors, confirmDelete], () => {
+  const target = confirmDelete.value ? deleteBox.value : errorBox.value
+  target?.scrollIntoView({ block: 'nearest' })
+}, { flush: 'post' })
+onMounted(() => { dialog.value?.showModal(); nameInput.value?.select() })
+onBeforeUnmount(() => dialog.value?.close())
 </script>
 
 <style scoped>
-.material-overlay { position: fixed; inset: 0; z-index: 70; display: grid; place-items: center; padding: 18px; background: #0f172acc; }
-.material-dialog { width: min(540px, 96vw); max-height: 94vh; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; overflow: hidden; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); color: var(--text); box-shadow: 0 18px 55px #0006; }
+dialog { bottom: var(--execution-height); padding: 0; border: 0; border-radius: 9px; max-width: 96vw; max-height: 96vh; box-shadow: 0 18px 55px #0003; }
+dialog::backdrop { background: #0f172a80; }
+button:disabled { cursor: default; opacity: .55; }
+.material-dialog { width: min(540px, 96vw); max-height: min(94vh, calc(100vh - var(--execution-height) - 24px)); display: grid; grid-template-rows: auto minmax(0, 1fr) auto; overflow: hidden; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); color: var(--text); box-shadow: 0 18px 55px #0006; }
 header, footer { min-height: 60px; padding: 11px 14px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }header { border-bottom: 1px solid var(--border); }footer { border-top: 1px solid var(--border); }
 header > div { display: grid; gap: 3px; }h2 { margin: 0; color: var(--text-strong); font-size: 17px; }header span { color: var(--muted); font-size: 12px; }header > button { width: 32px; font-size: 20px; }
 fieldset { overflow-y: auto; padding: 14px; margin: 0; border: 0; min-width: 0; }label { min-height: 44px; display: grid; grid-template-columns: 130px minmax(0, 1fr); align-items: center; gap: 10px; font-size: 12px; }.description { align-items: start; padding-top: 7px; }

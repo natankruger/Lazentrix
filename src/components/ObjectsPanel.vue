@@ -2,13 +2,12 @@
   <aside class="objects-panel">
     <div class="panel-title">
       <span>OBJETOS</span>
-      <button :disabled="!store.canEditActivePlate" title="Importar arte" @click="$emit('import')">＋</button>
+      <output class="object-count" aria-label="Objetos nesta mesa" title="Quantidade de objetos, sem contar os grupos">{{ objectCount }}</output>
     </div>
 
-    <div v-if="!rows.length" class="empty" @click="$emit('import')">
-      <strong>Importe sua arte</strong>
-      <span>PNG, JPG, SVG ou LAC</span>
-      <span>Também é possível arrastar arquivos para a mesa.</span>
+    <div v-if="!objectCount" class="empty">
+      <strong>Nenhum objeto nesta mesa.</strong>
+      <span v-if="store.canEditActivePlate">Arraste arquivos para a mesa ou use <b>Importar arte</b>.</span>
     </div>
 
     <div v-else class="object-list">
@@ -33,7 +32,7 @@
       </div>
     </div>
 
-    <div class="object-actions">
+    <div v-if="objectCount" class="object-actions">
       <button :disabled="!store.canEditActivePlate || !store.selectedIds.length" title="Duplicar" @click="$emit('duplicate')">Duplicar</button>
       <button :disabled="!store.canEditActivePlate || store.selectedLeafIds.length < 2" title="Agrupar" @click="store.groupSelection()">Agrupar</button>
       <button :disabled="!store.canEditActivePlate || !canUngroup" title="Desagrupar" @click="store.ungroupSelection()">Desagrupar</button>
@@ -52,13 +51,14 @@ import { useDialog } from '@/composables/useDialog'
 import TransferObjectsDialog from '@/components/TransferObjectsDialog.vue'
 import type { DesignObject } from '@/types'
 
-defineEmits<{ import: []; duplicate: []; delete: [] }>()
+defineEmits<{ duplicate: []; delete: [] }>()
 const store = useAppStore()
 const { prompt: promptDialog } = useDialog()
 const transferMode = ref<'copy' | 'move' | null>(null)
 watch(() => store.activePlateId, () => { transferMode.value = null; lastSelectedIndex.value = -1; dragId.value = '' })
 const dragId = ref('')
 const lastSelectedIndex = ref(-1)
+const objectCount = computed(() => store.designObjects.filter(object => object.kind !== 'group').length)
 
 const rows = computed(() => {
   const result: Array<{ object: DesignObject; depth: number }> = []
@@ -155,9 +155,9 @@ function dropOn(targetId: string) {
 button { min-height: 28px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface); color: var(--text); font: inherit; font-size: 12px; cursor: pointer; }
 button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
 button:disabled { opacity: .38; cursor: default; }
-.panel-title button { width: 28px; font-size: 18px; }
-.empty { margin: 12px; padding: 18px 12px; border: 1px dashed var(--border-strong); border-radius: 6px; text-align: center; display: grid; gap: 8px; cursor: pointer; color: var(--muted); font-size: 12px; }
-.empty strong { color: var(--text-strong); }
+.object-count { min-width: 24px; padding: 2px 7px; border-radius: 10px; background: #e5ebf1; color: #475569; text-align: center; font-variant-numeric: tabular-nums; }
+.empty { display: grid; gap: 6px; padding: 28px 14px; color: #526174; text-align: center; font-size: 12px; line-height: 1.5; text-wrap: balance; }
+.empty strong, .empty b { color: var(--text); font-weight: 600; }
 .object-list { flex: 1; overflow: auto; padding: 6px; }
 .object-row { height: 34px; display: flex; align-items: center; gap: 6px; border-radius: 4px; cursor: default; font-size: 12px; border: 1px solid transparent; }
 .object-row:hover { background: var(--surface); }

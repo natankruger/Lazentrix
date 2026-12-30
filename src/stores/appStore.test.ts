@@ -413,6 +413,87 @@ describe('persistência definitiva dos materiais', () => {
   })
 })
 
+describe('gerenciador de materiais', () => {
+  beforeEach(() => setActivePinia(createPinia()))
+  const draft = { material: 'Compensado', thicknessMm: 2.5, operation: 'line' as const, description: 'Amostra',
+    laserMode: 'dynamic' as const, feedRate: 640, minPowerPct: 5, maxPowerPct: 65, passes: 2 }
+
+  it('cria e edita outra operação sem alterar o projeto, depois aplica e reaplica somente na camada escolhida', async () => {
+    const store = useAppStore()
+    const initial = JSON.stringify(store.plates)
+    const profile = await store.saveMaterialPreset(draft)
+    expect(JSON.stringify(store.plates)).toBe(initial)
+    expect(store.projectDirty).toBe(false)
+    expect(store.applyMaterialToLayer(store.activeLayer.id, profile.id)).toBe(false)
+    const first = store.addLayer('line'), second = store.addLayer('line')
+    store.applyMaterialToLayer(first.id, profile.id)
+    store.applyMaterialToLayer(second.id, profile.id)
+    const edited = await store.saveMaterialPreset({ ...draft, id: profile.id, feedRate: 475, thicknessMm: null })
+    expect(edited).toMatchObject({ id: profile.id, thicknessMm: null, settings: { feedRate: 475 } })
+    expect(first.feedRate).toBe(640)
+    expect(store.applyMaterialToLayer(first.id, profile.id)).toBe(true)
+    expect(first.feedRate).toBe(475)
+    expect(second.feedRate).toBe(640)
+    store.undo()
+    expect(store.layers.find(item => item.id === first.id)?.feedRate).toBe(640)
+  })
+
+  it('favorita, edita e duplica um perfil legado sem perder campos ou escolher o disparo', async () => {
+    const legacy = { id: 'v1', material: 'Antigo', operation: 'line', vendor: { extra: 1 }, settings: { unknown: 2, dpi: 320 } }
+    const library = { schemaVersion: 1, revision: 4, presets: [legacy], migratedSources: ['origem'], extra: 'manter' }
+    preferenceMemory.set(MATERIAL_LIBRARY_KEY, JSON.stringify(library))
+    const store = useAppStore()
+    await store.initializeMaterialLibrary()
+    expect(preferenceMemory.get(MATERIAL_LIBRARY_KEY)).toBe(JSON.stringify(library))
+    await store.toggleMaterialFavorite('v1')
+    const edited = await store.saveMaterialPreset({ ...draft, id: 'v1', laserMode: 'inherit' })
+    const copy = await store.saveMaterialPreset({ ...draft, duplicateOf: 'v1', laserMode: 'inherit', feedRate: 900 })
+    expect(copy.id).not.toBe(edited.id)
+    expect(edited.favorite).toBe(true)
+    expect(copy.favorite).toBeFalsy()
+    expect(edited.settings.feedRate).toBe(640)
+    expect(copy.settings.feedRate).toBe(900)
+    for (const item of [edited, copy]) {
+      expect(item).toMatchObject({ vendor: { extra: 1 }, thicknessMm: 2.5, settings: { unknown: 2, dpi: 320 } })
+      expect(item.settings).not.toHaveProperty('laserMode')
+    }
+    const layer = store.addLayer('line')
+    layer.laserMode = 'constant'
+    store.applyMaterialToLayer(layer.id, copy.id)
+    expect(layer.laserMode).toBe('constant')
+    const saved = JSON.parse(preferenceMemory.get(MATERIAL_LIBRARY_KEY)!)
+    expect(saved).toMatchObject({ schemaVersion: 1, revision: 7, extra: 'manter', migratedSources: ['origem'] })
+    expect(JSON.parse(preferenceMemory.get(MATERIAL_LIBRARY_KEY + '.bak')!).revision).toBe(6)
+    setActivePinia(createPinia())
+    const reopened = useAppStore()
+    await reopened.initializeMaterialLibrary()
+    expect(reopened.materialPresets).toEqual([edited, copy])
+    await reopened.toggleMaterialFavorite('v1')
+    expect(reopened.materialPresets[0].favorite).toBe(false)
+  })
+
+  it('bloqueia cópia de origem ausente, mudança da operação e espessura inválida', async () => {
+    const store = useAppStore()
+    const preset = await store.saveMaterialPreset(draft)
+    const initial = preferenceMemory.get(MATERIAL_LIBRARY_KEY)
+    await expect(store.saveMaterialPreset({ ...draft, duplicateOf: 'ausente' })).rejects.toThrow(/não existe/)
+    await expect(store.saveMaterialPreset({ ...draft, id: preset.id, operation: 'fill' })).rejects.toThrow(/operação/)
+    await expect(store.saveMaterialPreset({ ...draft, thicknessMm: -1 })).rejects.toThrow(/espessura/)
+    await expect(store.saveMaterialPreset({ ...draft, laserMode: 'inherit' })).rejects.toThrow(/disparo/)
+    expect(preferenceMemory.get(MATERIAL_LIBRARY_KEY)).toBe(initial)
+  })
+
+  it('não anuncia favorito nem adiciona cópia se a gravação falhar', async () => {
+    const store = useAppStore()
+    const profile = await store.saveMaterialPreset(draft)
+    vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new Error('Sem espaço') })
+    await expect(store.toggleMaterialFavorite(profile.id)).rejects.toThrow('Sem espaço')
+    await expect(store.saveMaterialPreset({ ...draft, duplicateOf: profile.id })).rejects.toThrow('Sem espaço')
+    expect(store.materialPresets).toEqual([profile])
+    expect(profile.favorite).toBeFalsy()
+  })
+})
+
 describe('coordenadas da máquina', () => {
   const workArea = { widthMm: 200, heightMm: 100 }
 

@@ -7,11 +7,14 @@ Aplicativo desktop para preparar trabalhos raster e vetoriais, gerar e simular G
 ### Projetos e área de trabalho
 
 - Criar, abrir e salvar projetos. Os novos projetos usam o formato `.lazentrix`; projetos `.lasercnc` existentes e arquivos JSON compatíveis continuam podendo ser abertos.
+- Na tela inicial, importe artes, abra um projeto ou escolha uma mesa em branco. Arraste várias artes juntas ou um único projeto. Use **Novo** para voltar à tela inicial.
+- **Projetos recentes** guarda até três cópias locais no IndexedDB desta instalação ou navegador. Para carregar mudanças feitas fora do Lazentrix, use **Abrir projeto**. Remover uma cópia dos recentes preserva o arquivo original.
 - Migrar automaticamente projetos V1/V2 para V3, que salva todas as mesas no mesmo arquivo.
 - Desfazer e refazer alterações por mesa durante a sessão (até 50 estados).
 - Configurar a mesa de trabalho em milímetros, com largura, altura e origem inferior esquerda, central ou inferior direita.
 - Ver régua, grade e dimensões da mesa; aplicar zoom, enquadrar e deslocar a visualização.
-- Importar vários arquivos de uma vez ou arrastá-los para a mesa. PNG/JPG/SVG são ajustados ao material; LAC mantém suas medidas originais.
+- Use **Importar arte** (`Ctrl+I`) para escolher um ou mais arquivos ou arraste-os sobre a mesa. A borda laranja indica onde soltar. PNG, JPG e SVG são ajustados ao material. LAC mantém suas medidas originais.
+- O painel **Objetos** mostra a quantidade de objetos na mesa ativa. Agrupar mantém essa contagem. As ações do painel aparecem quando há objetos na mesa.
 
 ### Mesas em abas
 
@@ -22,7 +25,8 @@ Aplicativo desktop para preparar trabalhos raster e vetoriais, gerar e simular G
 - Cada mesa conserva seus objetos, camadas, histórico, seleção, zoom e G-code. A máquina é compartilhada.
 - “Copiar para mesa…” pode ser desfeito no destino. “Mover para mesa…” exige confirmação e reinicia os históricos das duas mesas. Excluir mesas não pode ser desfeito.
 - LAC com mesas de fabricação cria abas com suas transformações; múltiplos canvases também são separados. Artes não distribuídas ficam em uma aba própria. Uma mesa LAC simples continua entrando na aba atual.
-- Durante um trabalho, outras mesas podem ser editadas, validadas e pré-visualizadas. Progresso, pausa e cancelamento continuam ligados à mesa em execução. Sua edição e as configurações da máquina permanecem bloqueadas até o encerramento.
+- Durante um trabalho, outras mesas podem ser editadas, validadas e pré-visualizadas. A barra inferior identifica a mesa em execução e a mesa em edição. O trabalho em andamento e as configurações da máquina permanecem bloqueados até o encerramento.
+- A barra aparece no homing do trabalho ou do frame. Durante a execução, **Pausar** ou **Retomar**, **Cancelar trabalho** e **Parar agora** ficam acessíveis mesmo com a prévia ou os diálogos do aplicativo abertos. O percentual indica o envio do G-code. Em **Finalizando**, a aplicação aguarda a confirmação de término do GRBL.
 - Projetos não salvam históricos, imagens processadas, G-code ou execução. Não há fila automática nem exportação LAC.
 
 ### Importação de arte
@@ -74,9 +78,9 @@ Aplicativo desktop para preparar trabalhos raster e vetoriais, gerar e simular G
 - Detectar portas seriais e conectar a controladoras GRBL, configurando porta e baud rate.
 - Consultar identificação e parâmetros da controladora e sugerir dimensões e potência máxima quando diferirem da configuração local.
 - Configurar dimensões, origem, velocidade de deslocamento e valor S máximo da máquina.
-- Referenciar a mesa por homing antes do frame e da execução do trabalho; mover à origem de trabalho e usar jog em incrementos de 10 mm.
+- Referenciar a mesa por homing antes do frame e da execução do trabalho. Em **Máquina → Movimento**, escolha o passo de 0,1, 1 ou 10 mm (padrão) antes de usar os direcionais. O botão central faz o homing.
 - Transmitir G-code linha a linha, aguardando respostas da controladora e mostrando progresso.
-- Pausar, retomar, cancelar ou enviar parada de software durante a execução; desbloquear a controladora com `$X`.
+- **Cancelar trabalho** e **Parar agora** enviam a mesma sequência de parada por software ao GRBL (`!` e `Ctrl-X`). O desbloqueio da controladora (`$X`) fica no terminal.
 - Usar o console para acompanhar mensagens enviadas/recebidas, ver/copiar G-code, limpar o histórico e enviar comandos manuais.
 
 ## Requisitos
@@ -92,7 +96,9 @@ npm install
 npm run tauri dev
 ```
 
-Para gerar o instalador:
+No Windows, gere o executável com `npm run build:exe`. O comando compila a versão de lançamento e confere as duas cópias na raiz do projeto, `Lazentrix.exe` e `Lazentrix-v<versão>.exe`. Antes de uma nova versão, mantenha o número sincronizado em `package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` e nos respectivos arquivos de lock.
+
+Para gerar o instalador, use o comando abaixo.
 
 ```bash
 npm run tauri build
@@ -102,7 +108,16 @@ npm run tauri build
 
 ### Biblioteca de materiais
 
+Abra **Materiais** na tela inicial para gerenciar a biblioteca sem alterar o projeto. No editor, use **Camada → Perfil de gravação → Gerenciar** para também comparar e aplicar perfis à camada ativa. O campo **Material da mesa** identifica a peça física e não aplica parâmetros de gravação.
+
+- Busque por nome, descrição ou espessura e filtre por operação ou favoritos. A estrela coloca o perfil no início da lista e da seleção rápida.
+- Use **Novo perfil** para cadastrar imagem, linha ou preenchimento. **Duplicar** cria um perfil independente, com outro ID e sem a estrela do original.
+- Use **Comparar com** para destacar diferenças entre perfis ou em relação à camada atual. Só é possível aplicar perfis da mesma operação. O disparo, a velocidade, as potências e as passadas são copiados. A densidade, o DPI e a direção permanecem na camada.
+- Editar ou excluir um perfil preserva os valores dos trabalhos. Use **Reaplicar à camada** para atualizar a camada selecionada. **Personalizado** indica ajustes sem vínculo ativo com um perfil.
+
 No Windows, o aplicativo Tauri instalado e o Tauri em desenvolvimento compartilham `%LOCALAPPDATA%\com.lazentrix.desktop\material-presets.json`. Abrir projetos, trocar mesas e atualizar o aplicativo não substitui essa biblioteca. O navegador comum usa uma biblioteca separada na chave local `lazentrix.material-presets`.
+
+O campo opcional `favorite` é compatível com a versão 1. Perfis antigos sem esse campo são lidos como não favoritos, sem reescrita na abertura. Perfis sem `laserMode` preservam o disparo da camada ao aplicar, inclusive após edição ou duplicação, até que seja escolhido um modo explícito.
 
 O formato publicado é `{ schemaVersion: 1, revision, presets, migratedSources }`. Na inicialização, os materiais das chaves `lazentrix.preferences.v2` e `lasercnc.preferences.v2` são migrados independentemente, uma vez por origem/chave. IDs existentes têm prioridade; nomes iguais com IDs diferentes permanecem separados. As fontes antigas são preservadas, sem reimportar materiais excluídos. Campos desconhecidos e perfis antigos sem `laserMode` continuam compatíveis.
 

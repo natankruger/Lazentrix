@@ -1,6 +1,9 @@
 <template>
-  <section class="editor" @dragover.prevent @drop.prevent="dropFiles">
-    <fieldset class="transform-bar" :disabled="!store.canEditActivePlate">
+  <section class="editor" @dragenter="trackFileDrag" @dragover.prevent="trackFileDrag"
+    @dragleave="leaveDropArea" @drop.prevent="dropFiles">
+    <StartScreen v-if="welcome" :dragging="dragging" :busy="loadingFiles" @import="triggerImport"
+      @open="triggerOpenProject" @recent="openProject" @blank="welcome = false" />
+    <fieldset v-else class="transform-bar" :disabled="!store.canEditActivePlate">
       <div class="anchor" title="Âncora de transformação">
         <button v-for="point in anchors" :key="point" :class="{ active: store.transformAnchor === point }" @click="store.transformAnchor = point; syncFields()" />
       </div>
@@ -12,9 +15,9 @@
       <label>Rot. <span><input v-model.number="fields.rotation" type="number" step="1" :disabled="selected.length !== 1" @change="applyNumeric('rotation')" /> °</span></label>
       <button :class="{ active: store.snapEnabled }" title="Snap para grade, mesa e objetos" @click="store.snapEnabled = !store.snapEnabled">⌁ Snap</button>
     </fieldset>
-    <PlateTabs />
+    <PlateTabs v-if="!welcome" />
 
-    <div id="plate-editor" role="tabpanel" :aria-labelledby="`plate-tab-${store.activePlateId}`" ref="stage" class="stage" :class="store.canvasTheme" @auxclick.prevent @mousedown.middle.prevent>
+    <div v-show="!welcome" id="plate-editor" role="tabpanel" :aria-labelledby="`plate-tab-${store.activePlateId}`" ref="stage" class="stage" :class="[store.canvasTheme, { 'file-over': dragging }]" @auxclick.prevent @mousedown.middle.prevent>
       <canvas ref="gridCanvas" class="grid" aria-hidden="true" />
       <canvas ref="bottomRuler" class="ruler ruler-bottom" aria-label="Régua horizontal em milímetros" />
       <canvas ref="leftRuler" class="ruler ruler-left" aria-label="Régua vertical em milímetros" />
@@ -33,9 +36,9 @@
       >👁</button>
     </div>
 
-    <div v-if="materialWarning" class="material-warning" role="status">{{ materialWarning }}</div>
+    <div v-if="!welcome && materialWarning" class="material-warning" role="status">{{ materialWarning }}</div>
     <input ref="artInput" hidden type="file" multiple accept="image/*,.svg,.lac" @change="pickArtwork" />
-    <input ref="projectInput" hidden type="file" accept=".lazentrix,.lasercnc,.json" @change="pickProject" />
+    <input ref="projectInput" hidden type="file" :accept="PROJECT_EXTENSIONS.join(',')" @change="pickProject" />
   </section>
 </template>
 
@@ -51,10 +54,15 @@ import { getObjectBounds, validateObjectInWorkArea, WORK_AREA_TOLERANCE_MM } fro
 import { createVectorShape } from '@/utils/vectorRendering'
 import { initializeImportedSize, minimumObjectSize } from '@/utils/objectScale'
 import PlateTabs from '@/components/PlateTabs.vue'
-import { parseProject, serializeProject } from '@/utils/projectFile'
+import StartScreen from '@/components/StartScreen.vue'
+import { dropKind, parseProject, PROJECT_EXTENSIONS, serializeProject } from '@/utils/projectFile'
+import { rememberProject } from '@/utils/recentProjects'
 import type { DesignObject, GroupDesignObject, LeafDesignObject, RasterDesignObject, VectorDesignObject } from '@/types'
 
 const store = useAppStore()
+const welcome = defineModel<boolean>('welcome', { required: true })
+const dragging = ref(false)
+const loadingFiles = ref(false)
 const materialWarning = computed(() => {
   const material = store.activePlate.material, machine = store.machine, t = WORK_AREA_TOLERANCE_MM
   if (material.x < -t || material.y < -t || material.x + material.widthMm > machine.widthMm + t || material.y + material.heightMm > machine.heightMm + t) return 'O material ultrapassa a área da máquina. As medidas originais foram preservadas.'
@@ -534,19 +542,49 @@ function objectModified(event: any) { if (!store.canEditActivePlate) return;
   store.commitHistory(); store.requestCanvasRender()
 }
 
-function triggerImport() { if (!store.canEditActivePlate) return; artInput.value?.click() }
-function triggerOpenProject() { if (store.runningJob) return; projectInput.value?.click() }
+function triggerImport() { if (!store.canEditActivePlate || loadingFiles.value) return; artInput.value?.click() }
+function triggerOpenProject() { if (store.runningJob || loadingFiles.value) return; projectInput.value?.click() }
 
 async function importFiles(files: File[]) {
-  if (!files.length || !store.canEditActivePlate) return
+  if (loadingFiles.value || !files.length || !store.canEditActivePlate) return
+  loadingFiles.value = true
   try {
     await importArtworkToStore(store, files)
+    welcome.value = false
     store.addImportMessage('success', `${files.length} arquivo(s) importado(s).`)
   } catch (error) { store.addImportMessage('error', String(error instanceof Error ? error.message : error)) }
-  if (artInput.value) artInput.value.value = ''
+  finally {
+    loadingFiles.value = false
+    if (artInput.value) artInput.value.value = ''
+  }
 }
 function pickArtwork(event: Event) { void importFiles([...(event.target as HTMLInputElement).files ?? []]) }
-function dropFiles(event: DragEvent) { void importFiles([...(event.dataTransfer?.files ?? [])]) }
+function inDropArea(event: DragEvent, target: EventTarget | null) {
+  const area = welcome.value ? event.currentTarget : stage.value
+  return area instanceof Node && target instanceof Node && area.contains(target)
+}
+function trackFileDrag(event: DragEvent) {
+  dragging.value = !loadingFiles.value && store.canEditActivePlate &&
+    event.dataTransfer?.types.includes('Files') === true && inDropArea(event, event.target)
+}
+function leaveDropArea(event: DragEvent) {
+  if (!inDropArea(event, event.relatedTarget)) dragging.value = false
+}
+function dropFiles(event: DragEvent) {
+  dragging.value = false
+  const files = [...(event.dataTransfer?.files ?? [])]
+  if (!files.length) return
+  const kind = dropKind(files)
+  if (kind === 'project') void openProject(files[0])
+  else if (kind === 'artwork') void importFiles(files)
+  else store.addImportMessage('warning', 'Solte um projeto por vez, separado dos arquivos de arte.')
+}
+
+function addToRecents(name: string, contents: Blob | string, plateIds?: string[]) {
+  void rememberProject(name, contents, plateIds).catch(() => {
+    store.addImportMessage('warning', 'Não foi possível guardar a cópia local nos projetos recentes.')
+  })
+}
 
 function saveProject() {
   const project = serializeProject(store.machine, store.plates, store.activePlateId)
@@ -554,12 +592,16 @@ function saveProject() {
   const link = document.createElement('a'); link.href = URL.createObjectURL(blob)
   link.download = `${store.projectName.replace(/\.[^.]+$/, '') || 'trabalho'}.lazentrix`; link.click(); URL.revokeObjectURL(link.href)
   store.projectDirty = false
+  addToRecents(link.download, blob, project.plates.map(plate => plate.id))
 }
 
 async function openProject(file: File) {
+  if (loadingFiles.value) return
+  loadingFiles.value = true
   try {
     store.assertProjectReplaceable()
-    const project = JSON.parse(await file.text())
+    const contents = await file.text()
+    const project = JSON.parse(contents)
     const loaded = parseProject(project, store.machine)
     if (store.projectDirty && !await confirmDialog({ title: 'Descartar alterações?', message: 'Abrir este projeto substitui todas as mesas atuais.', confirmLabel: 'Abrir projeto' })) return
     store.assertProjectReplaceable()
@@ -567,8 +609,13 @@ async function openProject(file: File) {
     store.replacePlates(loaded.plates, loaded.activePlateId)
     if (project.version !== 3) store.addImportMessage('warning', 'Projeto migrado. O próximo salvamento usará a versão 3, com suporte a várias mesas.')
     store.projectName = file.name; store.projectDirty = false
+    welcome.value = false
+    addToRecents(file.name, contents, project.version === 3 ? loaded.plates.map(plate => plate.id) : undefined)
   } catch (error) { store.addImportMessage('error', `Não foi possível abrir o projeto: ${String(error instanceof Error ? error.message : error)}`) }
-  if (projectInput.value) projectInput.value.value = ''
+  finally {
+    loadingFiles.value = false
+    if (projectInput.value) projectInput.value.value = ''
+  }
 }
 function pickProject(event: Event) { const file = (event.target as HTMLInputElement).files?.[0]; if (file) void openProject(file) }
 
@@ -580,6 +627,7 @@ async function newProject() {
     confirmLabel: 'Descartar alterações',
   })) return
   store.clearProject()
+  welcome.value = true
 }
 
 function duplicateSelection() { if (!store.canEditActivePlate) return;
@@ -646,7 +694,13 @@ const arrowSteps: Record<string, [number, number]> = {
 function onKey(event: KeyboardEvent) {
   const target = event.target
   if (event.defaultPrevented || event.isComposing || !store.canEditActivePlate || document.querySelector('[aria-modal="true"]')) return
-  if (target instanceof HTMLElement && (target.closest('input,select,textarea,button,summary,[role=tab]') || target.isContentEditable)) return
+  if (target instanceof HTMLElement && (target.closest('input,select,textarea,[role=menu]') || target.isContentEditable)) return
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'i') {
+    event.preventDefault()
+    if (!event.repeat) triggerImport()
+    return
+  }
+  if (target instanceof HTMLElement && target.closest('button,summary,[role=tab]')) return
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') { event.preventDefault(); event.shiftKey ? redo() : undo() }
   else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'y') { event.preventDefault(); redo() }
   else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'd') { event.preventDefault(); duplicateSelection() }
@@ -719,6 +773,7 @@ button { cursor: pointer; white-space: nowrap; }button:hover:not(:disabled), but
 .anchor { width: 29px; height: 29px; flex: 0 0 auto; display: grid; grid-template-columns: repeat(3, 1fr); gap: 1px; padding: 3px; border: 1px solid var(--border); border-radius: 4px; }.anchor button { min-width: 0; width: 6px; height: 6px; padding: 0; border-radius: 50%; }
 .stage { flex: 1; min-height: 0; position: relative; overflow: hidden; background: #e8edf1; }
 .stage.dark { background: #111827; }
+.stage.file-over::after { content: ''; position: absolute; inset: 0; z-index: 7; pointer-events: none; border: 3px solid var(--accent); background: #e969170a; }
 .grid { position: absolute; inset: 0; z-index: 0; display: block; width: 100%; height: 100%; pointer-events: none; }
 .stage :deep(.canvas-container) { position: absolute !important; inset: 0; z-index: 1; }
 .ruler { position: absolute; z-index: 5; display: block; pointer-events: none; }.ruler-bottom { bottom: 0; left: 30px; }.ruler-left { top: 0; left: 0; }
