@@ -1,165 +1,179 @@
 # Lazentrix
 
-Aplicativo desktop para preparar trabalhos raster e vetoriais, gerar e simular G-code e controlar gravadoras a laser compatíveis com GRBL. Construído com Tauri, Rust, Vue 3, TypeScript, Pinia e Fabric.js.
+O Lazentrix é um aplicativo de **corte e gravação a laser para Windows**. Ele transforma imagens e vetores em G-code, simula o percurso e controla gravadoras com **GRBL** pela porta serial.
 
-## Recursos
+No exemplo abaixo, uma camada grava a paisagem e outra recorta o contorno. Você define velocidade, potência e número de passadas para cada operação.
 
-### Projetos e área de trabalho
+[Primeiros passos](#primeiros-passos) · [Aplicativo para Windows](#aplicativo-para-windows) · [Conectar a gravadora](#conectar-a-gravadora) · [Formatos](#recursos-e-formatos) · [Contribuir](#contribuir)
 
-- Criar, abrir e salvar projetos. Os novos projetos usam o formato `.lazentrix`; projetos `.lasercnc` existentes e arquivos JSON compatíveis continuam podendo ser abertos.
-- Na tela inicial, importe artes, abra um projeto ou escolha uma mesa em branco. Arraste várias artes juntas ou um único projeto. Use **Novo** para voltar à tela inicial.
-- **Projetos recentes** guarda até três cópias locais no IndexedDB desta instalação ou navegador. Para carregar mudanças feitas fora do Lazentrix, use **Abrir projeto**. Remover uma cópia dos recentes preserva o arquivo original.
-- Migrar automaticamente projetos V1/V2 para V3, que salva todas as mesas no mesmo arquivo.
-- Desfazer e refazer alterações por mesa durante a sessão (até 50 estados).
-- Configurar a mesa de trabalho em milímetros, com largura, altura e origem inferior esquerda, central ou inferior direita.
-- Ver régua, grade e dimensões da mesa; aplicar zoom, enquadrar e deslocar a visualização.
-- Use **Importar arte** (`Ctrl+I`) para escolher um ou mais arquivos ou arraste-os sobre a mesa. A borda laranja indica onde soltar. PNG, JPG e SVG são ajustados ao material. LAC mantém suas medidas originais.
-- O painel **Objetos** mostra a quantidade de objetos na mesa ativa. Agrupar mantém essa contagem. As ações do painel aparecem quando há objetos na mesa.
+![Editor do Lazentrix com a ilustração de um lobo na mesa e as camadas de corte e gravação à direita](docs/images/editor.png)
 
-### Mesas em abas
+## Primeiros passos
 
-- As abas ficam acima do desenho, abaixo dos controles de posição. A aba selecionada é a mesa aberta.
-- Use `＋` para criar uma mesa, arraste para reordenar e use `×` para excluir com confirmação. A última mesa e a mesa em execução não podem ser excluídas.
-- Clique direito na aba ou `Shift+F10` abre as opções de configurar, renomear, duplicar, reordenar e excluir. Setas, Home e End navegam pelas abas.
-- “Configurar mesa…” abre material, formato A4/personalizado, dimensões e posição X/Y. Salvar aplica uma única alteração; cancelar conserva os valores anteriores. O contorno do material não desloca os desenhos.
-- Cada mesa conserva seus objetos, camadas, histórico, seleção, zoom e G-code. A máquina é compartilhada.
-- “Copiar para mesa…” pode ser desfeito no destino. “Mover para mesa…” exige confirmação e reinicia os históricos das duas mesas. Excluir mesas não pode ser desfeito.
-- LAC com mesas de fabricação cria abas com suas transformações; múltiplos canvases também são separados. Artes não distribuídas ficam em uma aba própria. Uma mesa LAC simples continua entrando na aba atual.
-- Durante um trabalho, outras mesas podem ser editadas, validadas e pré-visualizadas. A barra inferior identifica a mesa em execução e a mesa em edição. O trabalho em andamento e as configurações da máquina permanecem bloqueados até o encerramento.
-- A barra aparece no homing do trabalho ou do frame. Durante a execução, **Pausar** ou **Retomar**, **Cancelar trabalho** e **Parar agora** ficam acessíveis mesmo com a prévia ou os diálogos do aplicativo abertos. O percentual indica o envio do G-code. Em **Finalizando**, a aplicação aguarda a confirmação de término do GRBL.
-- Projetos não salvam históricos, imagens processadas, G-code ou execução. Não há fila automática nem exportação LAC.
+Você pode testar o editor no navegador **sem conectar uma gravadora**. Para controlar a máquina, use o [aplicativo para Windows](#aplicativo-para-windows).
 
-### Importação de arte
+Clone o repositório com Git e instale as dependências com npm. O exemplo foi testado com Node.js 24.
 
-- Importar imagens raster comuns, SVG e arquivos de projeto `.lac`.
-- Separar artes importadas em objetos editáveis e sugerir camadas conforme o conteúdo e as cores.
-- Preservar grupos e cores ao importar vetores SVG.
-- Reconstruir de arquivos `.lac` curvas, grupos, preenchimentos com vazios e dimensões/posições originais, com avisos quando algum recurso não puder ser mantido.
-- Converter imagens raster para PNG seguro durante a importação e limitar arquivos de entrada a 100 MB.
-
-### Edição e organização
-
-- Selecionar um ou vários objetos, duplicar, excluir, agrupar, desagrupar e atribuir objetos a camadas.
-- Mostrar/ocultar e bloquear objetos; navegar pela hierarquia de grupos.
-- Mover e redimensionar na mesa ou informar posição X/Y, largura, altura e rotação numericamente.
-- Manter proporção, escolher âncora de transformação, espelhar horizontal ou verticalmente e alinhar/distribuir objetos.
-- Ativar encaixe (snap) na grade, na mesa e em outros objetos.
-- Alternar o tema claro/escuro da mesa.
-
-### Preparação de imagens e vetores
-
-- Ajustar brilho, contraste e gamma e recortar imagens sem destruir o original.
-- Processar imagens em escala de cinza, dithering ou hachura cruzada; dithering Floyd–Steinberg, Atkinson, Stucki e Jarvis.
-- Vetorizar uma imagem para corte com limiar, inversão, remoção de manchas, suavização, simplificação e nível de detalhe configuráveis, com prévia antes de aplicar; manter e alternar a imagem original como referência.
-- Criar um corte destacado como contorno externo, círculo ou quadrado, configurando espaçamento, sensibilidade e suavização.
-- Converter vetores em percursos de linha ou preenchimento por hachura; preservar contornos internos e ordenar contornos internos antes dos externos.
-
-### Camadas, materiais e gravação
-
-- Usar camadas de imagem, linha e preenchimento; mudar ordem, cor, visibilidade e ativar/desativar a saída por camada.
-- Configurar velocidade, potência em porcentagem, potência mínima/máxima no modo dinâmico, passadas, DPI, densidade/intervalo e direção de varredura.
-- Escolher varredura horizontal, vertical ou cruzada; as passadas raster podem alternar o sentido do movimento.
-- Selecionar disparo constante (M3) ou dinâmico (M4) conforme a operação.
-- Salvar, editar, aplicar e excluir predefinições locais de material por tipo de operação; copiar/colar ajustes entre camadas.
-- Aplicar um material copia seus parâmetros. Editar o cadastro não atualiza camadas existentes; reaplique explicitamente quando desejar.
-- Converter a potência percentual para o valor S máximo configurado ou informado pela controladora (`$30`).
-
-### G-code e pré-visualização
-
-- Gerar G-code de raster, contorno vetorial e preenchimento hachurado em várias camadas e passadas.
-- Validar se os objetos de saída cabem no material e na máquina, e se o percurso cabe na mesa e calcular linhas, movimentos, dimensões e tempo estimado.
-- Inspecionar o percurso em uma prévia 2D com zoom, enquadramento, movimentos de deslocamento opcionais e simulação pausável.
-- Ajustar a velocidade da simulação entre 1× e 20×, avançar pelo percurso e acompanhar coordenadas, potência e progresso.
-- Gerar um frame de conferência ao redor da arte com o laser desligado.
-- Gerar movimentos em milímetros e coordenadas absolutas, desligando o laser entre camadas e ao final do trabalho.
-
-### Controle da máquina
-
-- Detectar portas seriais e conectar a controladoras GRBL, configurando porta e baud rate.
-- Consultar identificação e parâmetros da controladora e sugerir dimensões e potência máxima quando diferirem da configuração local.
-- Configurar dimensões, origem, velocidade de deslocamento e valor S máximo da máquina.
-- Referenciar a mesa por homing antes do frame e da execução do trabalho. Em **Máquina → Movimento**, escolha o passo de 0,1, 1 ou 10 mm (padrão) antes de usar os direcionais. O botão central faz o homing.
-- Transmitir G-code linha a linha, aguardando respostas da controladora e mostrando progresso.
-- **Cancelar trabalho** e **Parar agora** enviam a mesma sequência de parada por software ao GRBL (`!` e `Ctrl-X`). O desbloqueio da controladora (`$X`) fica no terminal.
-- Usar o console para acompanhar mensagens enviadas/recebidas, ver/copiar G-code, limpar o histórico e enviar comandos manuais.
-
-## Requisitos
-
-- Node.js 20 ou mais recente.
-- Rust e os [pré-requisitos do Tauri 1 para Windows](https://v1.tauri.app/v1/guides/getting-started/prerequisites/).
-- Controladora compatível com GRBL 1.1 recomendada; a controladora precisa ter homing ativado para os fluxos de frame e execução automática.
-
-## Desenvolvimento
-
-```bash
-npm install
-npm run tauri dev
+```sh
+git clone https://github.com/natankruger/Lazentrix.git
+cd Lazentrix
+npm ci
 ```
 
-No Windows, gere o executável com `npm run build:exe`. O comando compila a versão de lançamento e confere as duas cópias na raiz do projeto, `Lazentrix.exe` e `Lazentrix-v<versão>.exe`. Antes de uma nova versão, mantenha o número sincronizado em `package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` e nos respectivos arquivos de lock.
+### Testar no navegador
 
-Para gerar o instalador, use o comando abaixo.
-
-```bash
-npm run tauri build
+```sh
+npm run dev
 ```
 
-## Fluxo de uso
+Abra [localhost:5173](http://localhost:5173). Em **Importar arte** (`Ctrl+I`), escolha um PNG, JPG ou SVG. Confira as operações em **Camada** e clique em **Pré-visualizar → Simular** para ver o percurso, o tempo estimado e a potência em cada ponto.
 
-### Biblioteca de materiais
+<details>
+<summary><strong>Como simular o exemplo do lobo</strong> com o arquivo do repositório</summary>
 
-Abra **Materiais** na tela inicial para gerenciar a biblioteca sem alterar o projeto. No editor, use **Camada → Perfil de gravação → Gerenciar** para também comparar e aplicar perfis à camada ativa. O campo **Material da mesa** identifica a peça física e não aplica parâmetros de gravação.
+O arquivo [lac-example.lac](lac-example.lac) contém a arte *Arrowhead Wolf Scenic Cut and Engrave*. Ela é maior que a área padrão de **200 × 200 mm**, por isso aparece um aviso ao importar. Para simular com a origem no canto inferior esquerdo, ajuste o material e a arte.
 
-- Busque por nome, descrição ou espessura e filtre por operação ou favoritos. A estrela coloca o perfil no início da lista e da seleção rápida.
-- Use **Novo perfil** para cadastrar imagem, linha ou preenchimento. **Duplicar** cria um perfil independente, com outro ID e sem a estrela do original.
-- Use **Comparar com** para destacar diferenças entre perfis ou em relação à camada atual. Só é possível aplicar perfis da mesma operação. O disparo, a velocidade, as potências e as passadas são copiados. A densidade, o DPI e a direção permanecem na camada.
-- Editar ou excluir um perfil preserva os valores dos trabalhos. Use **Reaplicar à camada** para atualizar a camada selecionada. **Personalizado** indica ajustes sem vínculo ativo com um perfil.
+1. Use **Importar arte** e escolha `lac-example.lac` na raiz do projeto. O desenho fica em **Mesa 1**. A aba **Não distribuídos** guarda um contorno extra.
+2. Clique com o botão direito em **Mesa 1** e escolha **Configurar mesa**. Defina a largura e a altura do material como **200 mm** e clique em **Salvar**.
+3. Em **Objetos**, selecione o grupo inteiro. Na barra superior, escolha o ponto central da grade de âncoras e mantenha a proporção travada.
+4. Defina a largura **L** como **190 mm**. Em seguida, ajuste **X** e **Y** para **100 mm** cada.
+5. Abra **Pré-visualizar** e clique em **Simular**. Arraste a barra inferior para inspecionar um trecho ou mude a velocidade de 1× a 20×.
 
-No Windows, o aplicativo Tauri instalado e o Tauri em desenvolvimento compartilham `%LOCALAPPDATA%\com.lazentrix.desktop\material-presets.json`. Abrir projetos, trocar mesas e atualizar o aplicativo não substitui essa biblioteca. O navegador comum usa uma biblioteca separada na chave local `lazentrix.material-presets`.
+![Simulação do G-code em 64% do percurso, com a posição do laser e a potência calculada](docs/images/simulacao.png)
 
-O campo opcional `favorite` é compatível com a versão 1. Perfis antigos sem esse campo são lidos como não favoritos, sem reescrita na abertura. Perfis sem `laserMode` preservam o disparo da camada ao aplicar, inclusive após edição ou duplicação, até que seja escolhido um modo explícito.
+Os valores das capturas servem apenas para a simulação. Escolha os parâmetros de gravação conforme sua máquina e o material.
 
-O formato publicado é `{ schemaVersion: 1, revision, presets, migratedSources }`. Na inicialização, os materiais das chaves `lazentrix.preferences.v2` e `lasercnc.preferences.v2` são migrados independentemente, uma vez por origem/chave. IDs existentes têm prioridade; nomes iguais com IDs diferentes permanecem separados. As fontes antigas são preservadas, sem reimportar materiais excluídos. Campos desconhecidos e perfis antigos sem `laserMode` continuam compatíveis.
+</details>
 
-Salvar e excluir aguardam a gravação definitiva. O arquivo é escrito por substituição atômica, com sincronização, bloqueio entre processos em `material-presets.lock` e conferência da revisão. Uma alteração em outra instância recarrega a lista e exige revisar o formulário antes de salvar novamente.
+### Aplicativo para Windows
 
-`material-presets.json.bak` guarda a última biblioteca válida. Se o principal estiver corrompido, um backup válido é restaurado e o arquivo problemático é preservado em `material-presets.corrupt-*.json`, com aviso na interface. Sem backup válido, ou com schema mais novo que o suportado, alterações são bloqueadas e os dados permanecem intactos. Não apague esses arquivos para resolver um erro de leitura.
+Para compilar o aplicativo, instale o Rust 1.88 ou superior, o Visual Studio Build Tools com C++, o Windows SDK e o WebView2. Consulte o [guia do Tauri 1 para Windows](https://v1.tauri.app/v1/guides/getting-started/prerequisites/).
 
-Para recuperação de dados antigos do WebView, faça uma cópia datada dos registros extraídos antes de importar os perfis; nunca edite o LevelDB original. A identidade `com.lazentrix.desktop` participa dos diretórios persistentes e só pode mudar com migração explícita. A regra permanente e os requisitos de regressão estão em [AGENTS.md](AGENTS.md).
+Depois dos [primeiros passos](#primeiros-passos), escolha um comando na pasta `Lazentrix`. Antes de usar `npm run tauri dev`, encerre qualquer `npm run dev` deste projeto com `Ctrl+C` para liberar a porta 5173.
 
-### Preparar um trabalho
+| Objetivo | Comando |
+| --- | --- |
+| Abrir o aplicativo em desenvolvimento | `npm run tauri dev` |
+| Gerar o executável | `npm run build:exe` |
+| Gerar o instalador | `npm run tauri build` |
 
-1. Crie/abra um projeto ou importe uma ou mais artes para a mesa.
-2. Configure as dimensões da máquina e ajuste os objetos e as camadas.
-3. Selecione o material ou defina velocidade, potência, densidade e passadas.
-4. Use **Validar** ou **Pré-visualizar** para compilar e revisar o percurso.
-5. Conecte à controladora, confira os parâmetros detectados e execute o **Frame** para confirmar a área.
-6. Inicie o trabalho. O Lazentrix fará homing e referenciará a mesa antes da operação.
+Após `npm run build:exe`, abra **`Lazentrix.exe`** na raiz do projeto. O comando também gera `Lazentrix-v<versão>.exe` e verifica se as duas cópias são idênticas ao binário compilado.
 
-Os parâmetros de máquina, camadas, predefinições de materiais e tema da mesa são guardados localmente. O arquivo de projeto guarda a máquina, as camadas e os objetos do trabalho.
+## Conectar a gravadora
 
-## Limitações
+> [!WARNING]
+> **Nunca deixe a gravadora sem supervisão.** Use materiais compatíveis, exaustão adequada e proteção ocular indicada para o seu laser. **Cancelar trabalho** e **Parar agora** dependem da conexão e não substituem uma parada de emergência física. Siga o manual da máquina e as [orientações de segurança para corte a laser](https://www.colorado.edu/ehs/laboratory-research-safety/laser-safety/laser-cutters).
 
-- A importação `.lac` foi validada com Bambu Suite 1.2.2 e 1.3. Caminhos M/L/C/Z, grupos, preenchimentos com vazios e imagens são preservados quando suportados; apenas o primeiro canvas é importado. Recursos não suportados geram avisos. Reimporte o `.lac` original para corrigir projetos que já tenham salvado vetores deformados.
-- Não há importação de DXF, PDF, AI ou PLT, ferramenta de texto, edição de nós Bézier nem operações booleanas.
-- Inclinação em transformações raster provenientes de `.lac` é aproximada por escala e rotação.
-- A compatibilidade serial e os parâmetros de velocidade/potência devem ser confirmados na controladora e na máquina reais.
+Recomendamos uma controladora compatível com **GRBL 1.1**. **Frame** e **Iniciar** fazem o referenciamento automático dos eixos (*homing*). Esse movimento requer uma máquina preparada para *homing* e o recurso habilitado na controladora (`$22=1`).
 
-## Segurança
+1. No aplicativo, abra **Máquina**, escolha a porta serial e a taxa de comunicação da controladora e clique em **Conectar**.
+2. Confira a origem. Se as dimensões (`$130` e `$131`) ou o S máximo (`$30`) divergirem entre o projeto e a controladora, a execução fica bloqueada. Revise os valores antes de escolher **Usar valores do GRBL**.
+3. Revise a ordem das camadas com saída ativa e ajuste velocidade, potência e passadas. O disparo dinâmico `M4` requer o [modo laser do GRBL 1.1](https://github.com/gnea/grbl/wiki/Grbl-v1.1-Laser-Mode) ativo (`$32=1`).
+4. Clique em **Validar** ou **Pré-visualizar**. Com a área de movimento livre, use **Frame** para conferir o contorno do trabalho com o laser desligado.
+5. Teste os parâmetros em um retalho do mesmo material. Depois, posicione a peça, confira a área novamente e clique em **Iniciar**.
 
-A parada de software depende do computador, da conexão USB, do firmware e da alimentação; ela **não substitui uma parada de emergência física** que corte a energia do laser. Use exaustão adequada, proteção ocular compatível, nunca deixe a máquina sem supervisão e teste potência e velocidade em retalhos do material.
+A barra inferior mostra quanto do G-code foi **enviado**. Em **Finalizando**, aguarde a confirmação de término do GRBL antes de retirar a peça.
 
-## Estrutura principal
+<details>
+<summary>Movimento manual, terminal e controles de execução</summary>
 
-- `src/components/CanvasEditor.vue`: mesa, seleção, transformações, histórico e projetos.
-- `src/components/InspectorPanel.vue`: propriedades, camadas, materiais e configuração da máquina.
-- `src/utils/artworkImporter.ts` e `src/utils/lacImporter.ts`: importação de arte e reconstrução segura de arquivos `.lac`.
-- `src/utils/vectorizer.ts` e `src/utils/cutOutline.ts`: vetorização e criação de cortes destacados.
-- `src/utils/gcodeGenerator.ts`: geração, frame, validação e estatísticas do G-code.
-- `src/components/GCodePreview.vue`: simulação 2D do percurso.
-- `src/composables/useSerial.ts` e `src-tauri/src/serial.rs`: conexão serial, protocolo e transmissão GRBL.
-- `src-tauri/src/main.rs`: comandos Tauri para streaming, jog, homing e parada por software.
+- Em **Máquina → Movimento**, escolha o passo de 0,1, 1 ou 10 mm antes de usar os direcionais. O botão central inicia o *homing*.
+- O **Terminal GRBL** mostra comandos e respostas. Nele você pode copiar o G-code, enviar comandos manuais e acessar o desbloqueio da controladora.
+- **Pausar** e **Retomar** controlam o trabalho em andamento. **Cancelar trabalho** e **Parar agora** enviam a mesma sequência de parada por software (`!` e `Ctrl+X`).
+
+</details>
+
+## Recursos e formatos
+
+| Entrada | O que o Lazentrix faz |
+| --- | --- |
+| PNG e JPG | Ajusta a imagem ao material. Permite recortar, ajustar brilho e contraste, aplicar tons de cinza, *dithering* ou hachura cruzada e criar um contorno de corte. |
+| SVG | Importa vetores, grupos e cores. Use **Linha** para percorrer contornos e **Preenchimento** para gravar áreas internas com hachuras. |
+| `.lac` do Bambu Suite | Preserva as medidas originais e separa mesas de fabricação e áreas de desenho em abas. Ignora os comandos e as configurações da máquina de origem. |
+| `.lazentrix`, `.lasercnc` e JSON compatível | Use **Abrir projeto**. O editor lê projetos antigos e salva todas as mesas em um único arquivo `.lazentrix`. |
+
+O limite é de **100 MB por arquivo de arte**. O editor não importa DXF, PDF, AI ou PLT e não exporta `.lac`. Use um editor vetorial para converter textos em curvas, editar nós Bézier ou fazer operações booleanas antes de importar o SVG.
+
+<details>
+<summary>Organizar mesas, objetos e camadas</summary>
+
+- **Mesas.** Use `+` para criar uma aba, arraste para reordenar e abra o menu com o botão direito ou `Shift+F10`. Em **Configurar mesa**, escolha o formato A4 ou personalizado e ajuste a posição do material sem deslocar o desenho.
+- **Objetos.** Agrupe, alinhe, distribua e espelhe objetos. Use a barra superior para definir posição, tamanho e rotação. A roda do mouse controla o zoom. Arraste com o botão do meio para mover a vista.
+- **Histórico.** Cada mesa mantém até 50 estados por sessão. **Copiar para mesa** pode ser desfeito no destino. **Mover para mesa** reinicia os históricos das duas mesas. Excluir uma mesa é irreversível.
+- **Imagens.** A vetorização mostra uma prévia e permite manter o original como referência. Para um corte destacado, escolha contorno externo, círculo ou quadrado e ajuste o espaçamento.
+- **Camadas.** Escolha imagem, linha ou preenchimento, disparo constante (`M3`) ou dinâmico (`M4`) e os parâmetros de cada operação. Use **Copiar** e **Colar** para reutilizar ajustes.
+- **Execução.** A máquina e a mesa em execução ficam bloqueadas. Você pode editar e simular as outras mesas. Cada trabalho precisa ser iniciado separadamente.
+
+</details>
+
+<details>
+<summary>Compatibilidade com o Bambu Suite</summary>
+
+A importação foi testada com arquivos das versões 1.2.2 e 1.3. Um `.lac` simples entra na mesa ativa. Arquivos com várias áreas de desenho ou mesas de fabricação geram abas separadas. Objetos sem mesa atribuída vão para **Não distribuídos**.
+
+Confira os avisos de importação. O Lazentrix reconstrói caminhos M/L/C/Z, grupos, imagens e preenchimentos com vazios. A inclinação de imagens pode ser aproximada por escala e rotação. Se um projeto antigo contém vetores deformados, reimporte o `.lac` original.
+
+</details>
+
+## Projetos e perfis de material
+
+O arquivo `.lazentrix` guarda a configuração da máquina, as mesas, as camadas e os objetos. O histórico, as imagens processadas, o G-code e o andamento da execução ficam fora do arquivo.
+
+A lista **Projetos recentes** mantém até três cópias locais. Se editou o arquivo em outro lugar, use **Abrir projeto** para carregar a versão atual. Remover um item da lista preserva o original.
+
+**Material da mesa** identifica a peça. Para configurar a gravação, escolha um perfil da mesma operação em **Camada → Perfil de gravação**. Use **Gerenciar** para comparar ajustes ou **Materiais** na tela inicial para organizar a biblioteca.
+
+Ao aplicar um perfil, a camada recebe uma cópia do modo de disparo, da velocidade, das potências e das passadas. DPI, densidade e direção permanecem na camada. Editar ou excluir o perfil preserva os trabalhos existentes. Use **Reaplicar à camada** para adotar novos valores.
+
+<details>
+<summary>Onde ficam os perfis e como recuperar a biblioteca</summary>
+
+No Windows, o aplicativo instalado e o Tauri em desenvolvimento compartilham o arquivo `%LOCALAPPDATA%\com.lazentrix.desktop\material-presets.json`. O navegador mantém uma biblioteca separada na chave `lazentrix.material-presets`.
+
+O arquivo `material-presets.json.bak` guarda a última biblioteca válida. Se o arquivo principal estiver corrompido, o aplicativo restaura o backup válido, preserva o original em `material-presets.corrupt-*.json` e exibe um aviso. Sem backup válido ou diante de um formato mais novo, a gravação fica bloqueada. **Preserve esses arquivos** para a recuperação.
+
+A gravação é atômica, com bloqueio entre processos e controle de revisão. Se outra instância alterar a biblioteca, revise os dados recarregados antes de salvar novamente.
+
+</details>
+
+## Contribuir
+
+A interface usa Vue 3, TypeScript, Pinia e Fabric.js. O aplicativo desktop usa Tauri 1 e Rust.
+
+<details>
+<summary>Onde encontrar cada recurso no código</summary>
+
+| Área | Onde começar |
+| --- | --- |
+| Editor e mesas | [CanvasEditor.vue](src/components/CanvasEditor.vue) e [appStore.ts](src/stores/appStore.ts) |
+| Importação | [artworkImporter.ts](src/utils/artworkImporter.ts) e [lacImporter.ts](src/utils/lacImporter.ts) |
+| G-code e simulação | [jobCompiler.ts](src/utils/jobCompiler.ts), [gcodeGenerator.ts](src/utils/gcodeGenerator.ts) e [GCodePreview.vue](src/components/GCodePreview.vue) |
+| Comunicação GRBL | [useSerial.ts](src/composables/useSerial.ts) e [serial.rs](src-tauri/src/serial.rs) |
+| Perfis de material | [materialLibrary.ts](src/utils/materialLibrary.ts) e [material_library.rs](src-tauri/src/material_library.rs) |
+
+</details>
+
+Ao abrir um [pull request](https://github.com/natankruger/Lazentrix/pulls), explique a mudança e como testá-la. Inclua um exemplo que reproduza o problema ou uma captura de tela se a mudança for visual.
+
+Execute as verificações aplicáveis na raiz do projeto.
+
+```sh
+npm test
+npm run build
+cargo test --locked --manifest-path src-tauri/Cargo.toml
+```
+
+<details>
+<summary>Compatibilidade de dados e versões</summary>
+
+- O formato de projeto V3 reúne todas as mesas. Mantenha a leitura de projetos V1 e V2.
+- A biblioteca usa `{ schemaVersion: 1, revision, presets, migratedSources }`. Preserve IDs, campos desconhecidos e perfis sem `favorite` ou `laserMode`. Na ausência de `laserMode`, a camada conserva o disparo atual.
+- As fontes `lazentrix.preferences.v2` e `lasercnc.preferences.v2` são migradas uma vez por origem e chave. Preserve os dados originais e evite reimportar perfis excluídos.
+- Use diretórios temporários ou armazenamento em memória nos testes. Consulte as [regras de compatibilidade](AGENTS.md) antes de alterar a persistência ou a identidade do aplicativo.
+- Ao preparar uma versão, sincronize `package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` e os respectivos arquivos de lock.
+
+</details>
 
 ## Licença
 
-MIT
+O código do Lazentrix usa a [licença MIT](https://opensource.org/license/mit). Veja também os [créditos do arquivo de teste Pokémon Set 1](src/utils/__fixtures__/README.md).
